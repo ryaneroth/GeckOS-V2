@@ -20,7 +20,7 @@
 /*
  * Serves a FAT32 SD card (sdcard6502 interface on the $1700 6530's port A)
  * as one GeckOS drive.  The FAT32 work is done by the SD block in ROM at
- * $E000 (sd/kimsd.s), called through its jump table (KIMSD_* in
+ * $DC00 (sd/kimsd.s), called through its jump table (KIMSD_* in
  * kim1def.i65).
  *
  * Supported: FS_OPEN_RD, FS_OPEN_WR (new file), FS_OPEN_OW (create or

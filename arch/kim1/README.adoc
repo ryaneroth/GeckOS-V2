@@ -87,6 +87,25 @@ No software change is needed: PB7 is an input after reset, which is what the
 timer interrupt needs.  Wiring PB7 to E-6 (NMI) is the manual's other
 option, but GeckOS expects IRQ.
 
+==== With a 6532-based 6530 replacement
+
+Boards that replace the 6530s with 6532 RIOTs (such as the
+https://github.com/eduardocasino/kim-1-dual-6532-adapter[KIM-1 dual 6532
+adapter]) behave differently: a 6532 puts its timer interrupt on its own
+IRQ pin (pin 25), and its PB7 is an ordinary I/O pin.  The timer runs at the
+same addresses, but PB7 never goes low, so a wire from A-15 does nothing.
+If the 6532's IRQ pin is not connected (on that adapter it is not), either:
+
+* wire pin 25 of the 6532 standing in for the 6530-003 (the one with the
+  user ports, `$1700`) straight to IRQ (E-4) instead of A-15; or
+* join that 6532's pin 25 to its pin 16 (PB7), opposite each other, so
+  that A-15 behaves as on a 6530 and the A-15 to E-4 jumper works.
+
+The IRQ pin is open-drain, so it needs no resistor: the IRQ line has its
+pull-up.  To check one, run the test program below: `0010` counts up when
+the interrupt reaches the CPU.  (Measured on its own, an unconnected IRQ
+pin floats and reads near 0 V whatever the timer does.)
+
 ==== Testing it from the monitor
 
 Key this in at `0200` and `0220`, set `0010` to `00`, and run from `0200`.
@@ -113,6 +132,12 @@ second, press RS and examine `0010`: with the jumper fitted it is no longer
 In the emulator, `--timer-irq irq` models the jumper (and `--timer-irq none`,
 the default, a stock board).
 
+On a backplane that buffers the bus, such as the
+https://github.com/eduardocasino/kim-1-mtu-motherboard[KIM-1 MTU
+motherboard], IRQ on its slot connectors (pin 4) is the buffered bus IRQ,
+which reaches the 6502 through a buffer: a meter shows no direct
+connection from there to 6502 pin 4, but a wire to it works.
+
 == Building
 
 Needs `xa` (xa65), cc65 (`ca65`, `ld65`) and Python 3.
@@ -126,8 +151,10 @@ make card.img                    # card.img: a card image for the emulator
 ----
 
 `rom.bin` is the GeckOS part (code at `$A000`, linked with `xa` and
-`reloc65`) padded to `$E000`, followed by the SD block (`sd/kimsd.s`, the
-sdcard6502 driver assembled with `ca65`, jump table at `$E000`).
+`reloc65`) padded to `$DC00`, followed by the SD block (`sd/kimsd.s`, the
+sdcard6502 driver assembled with `ca65`, jump table at `$DC00`).  The image
+must end below `$FC00`: there the KIM-1 shows its monitor ROM again (as
+`$1C00`), for the 6502's vectors.  The build checks this.
 
 == Running
 
@@ -182,8 +209,9 @@ a command, are lost.
 | `$1700-$17FF` | 6530 I/O and timers; monitor RAM `$17E7-$17FF`
 | `$2000-$20FF` | `fssd` stream buffers
 | `$2100-$9FFF` | program memory (lib6502)
-| `$A000-$DFFF` | GeckOS ROM
-| `$E000-$FFEF` | SD block ROM
+| `$A000-$DBFF` | GeckOS ROM
+| `$DC00-$FBFF` | SD block ROM
+| `$FC00-$FFFF` | KIM-1 monitor ROM (as `$1C00`): the 6502 vectors
 |===
 
 == Port details
@@ -203,7 +231,7 @@ a command, are lost.
   `FS_OPEN_AP` (append), `FS_OPEN_DR` (a directory, or a pattern in one),
   `FS_DELETE`, `FS_RENAME`, `FS_MKDIR` and `FS_RMDIR`.
 * `sd/kimsd.s`: the SD block, the sdcard6502 driver
-  (`vendor/sdcard6502`) with a jump table at `$E000` for GeckOS's `xa`
+  (`vendor/sdcard6502`) with a jump table at `$DC00` for GeckOS's `xa`
   code; arguments go in `KIMSD_ARGS` (`kim1def.i65`).  It sets up port A
   itself instead of calling the driver's `via_init`, which would make PB7 an
   output and cut off (or hold down) the timer interrupt.
@@ -231,4 +259,5 @@ a command, are lost.
 * Without an SD card there is no shell (`lmon` is on the card, not in the ROM).
 * `cd` does not check that the directory exists (as before: lib6502 keeps
   the current directory itself).
-* About 700 bytes of the ROM are free.
+* About 1 KB is free in the GeckOS part of the ROM and 700 bytes in the SD
+  block.

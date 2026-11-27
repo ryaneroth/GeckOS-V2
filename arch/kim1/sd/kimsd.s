@@ -1,6 +1,6 @@
 ; SD card / FAT32 access for GeckOS on the KIM-1.
 ;
-; Assembled with ca65 into a fixed block at $E000 in the GeckOS ROM, so
+; Assembled with ca65 into a fixed block at $DC00 in the GeckOS ROM, so
 ; GeckOS (assembled with xa) can call it through the jump table below.
 ; Wraps the sdcard6502 driver (vendor/sdcard6502: libsd.s, libfat32.s).
 ;
@@ -25,22 +25,22 @@
 fat32_workspace = $1200
 
 .segment "JUMPS"
-        jmp     kimsd_init              ; $E000 init card, mount FAT32
-        jmp     kimsd_open              ; $E003
-        jmp     kimsd_read              ; $E006
-        jmp     kimsd_write             ; $E009
-        jmp     kimsd_close             ; $E00C
-        jmp     kimsd_seek              ; $E00F
-        jmp     kimsd_delete            ; $E012
-        jmp     kimsd_rename            ; $E015
-        jmp     kimsd_mkdir             ; $E018
-        jmp     kimsd_rmdir             ; $E01B
-        jmp     kimsd_opendir           ; $E01E
-        jmp     kimsd_readdir           ; $E021 next entry (32 bytes) to ptr1
-        jmp     kimsd_stat              ; $E024 entry to ptr2
-        jmp     kimsd_free              ; $E027 free clusters to pos
-        jmp     kimsd_sync              ; $E02A
-        jmp     kimsd_info              ; $E02D A = sectors per cluster
+        jmp     kimsd_init              ; $DC00 init card, mount FAT32
+        jmp     kimsd_open              ; $DC03
+        jmp     kimsd_read              ; $DC06
+        jmp     kimsd_write             ; $DC09
+        jmp     kimsd_close             ; $DC0C
+        jmp     kimsd_seek              ; $DC0F
+        jmp     kimsd_delete            ; $DC12
+        jmp     kimsd_rename            ; $DC15
+        jmp     kimsd_mkdir             ; $DC18
+        jmp     kimsd_rmdir             ; $DC1B
+        jmp     kimsd_opendir           ; $DC1E
+        jmp     kimsd_readdir           ; $DC21 next entry (32 bytes) to ptr1
+        jmp     kimsd_stat              ; $DC24 entry to ptr2
+        jmp     kimsd_free              ; $DC27 free clusters to pos
+        jmp     kimsd_sync              ; $DC2A
+        jmp     kimsd_info              ; $DC2D A = sectors per cluster
 
 .segment "ARGS"
 a_handle:       .res 2

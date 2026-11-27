@@ -33,8 +33,9 @@
  *   $1800-$1FFF   KIM-1 monitor ROM
  *   $2000-$20FF   fssd stream buffers (KIM_FSSDBUF)
  *   $2100-$9FFF   allocatable program memory
- *   $A000-$DFFF   GeckOS ROM
- *   $E000-$FFEF   SD block ROM (jump table at $E000)
+ *   $A000-$DBFF   GeckOS ROM
+ *   $DC00-$FBFF   SD block ROM (jump table at $DC00)
+ *   $FC00-$FFFF   the KIM-1 monitor ROM again (K7), for the vectors
  */
 #define	KIM_FSSDBUF	$2000
 #define	KIM_MEMSTART	$2100
@@ -45,22 +46,23 @@
  * in KIMSD_ARGS; every call returns C=0, A=0 on success, or C=1 and A = a
  * KFAT_ERR_* code.  A file or directory handle is KFAT_FILESIZE bytes.
  */
-#define	KIMSD_INIT	$e000		/* mount the card */
-#define	KIMSD_OPEN	$e003		/* handle, ptr1 path, mode */
-#define	KIMSD_READ	$e006		/* handle, ptr1 buffer, len -> len */
-#define	KIMSD_WRITE	$e009		/* handle, ptr1 buffer, len -> len */
-#define	KIMSD_CLOSE	$e00c		/* handle */
-#define	KIMSD_SEEK	$e00f		/* handle, pos */
-#define	KIMSD_DELETE	$e012		/* ptr1 path */
-#define	KIMSD_RENAME	$e015		/* ptr1 old path, ptr2 new path */
-#define	KIMSD_MKDIR	$e018		/* ptr1 path */
-#define	KIMSD_RMDIR	$e01b		/* ptr1 path */
-#define	KIMSD_OPENDIR	$e01e		/* handle, ptr1 path */
-#define	KIMSD_READDIR	$e021		/* handle, ptr1 32-byte buffer; C=1, A=0 at end */
-#define	KIMSD_STAT	$e024		/* ptr1 path, ptr2 32-byte buffer */
-#define	KIMSD_FREE	$e027		/* -> pos: free clusters */
-#define	KIMSD_SYNC	$e02a		/* write out cached data */
-#define	KIMSD_INFO	$e02d		/* -> A: sectors per cluster */
+#define	KIMSD_BASE	$dc00		/* (sd/kimsd.cfg) */
+#define	KIMSD_INIT	KIMSD_BASE+0		/* mount the card */
+#define	KIMSD_OPEN	KIMSD_BASE+3		/* handle, ptr1 path, mode */
+#define	KIMSD_READ	KIMSD_BASE+6		/* handle, ptr1 buffer, len -> len */
+#define	KIMSD_WRITE	KIMSD_BASE+9		/* handle, ptr1 buffer, len -> len */
+#define	KIMSD_CLOSE	KIMSD_BASE+12		/* handle */
+#define	KIMSD_SEEK	KIMSD_BASE+15		/* handle, pos */
+#define	KIMSD_DELETE	KIMSD_BASE+18		/* ptr1 path */
+#define	KIMSD_RENAME	KIMSD_BASE+21		/* ptr1 old path, ptr2 new path */
+#define	KIMSD_MKDIR	KIMSD_BASE+24		/* ptr1 path */
+#define	KIMSD_RMDIR	KIMSD_BASE+27		/* ptr1 path */
+#define	KIMSD_OPENDIR	KIMSD_BASE+30		/* handle, ptr1 path */
+#define	KIMSD_READDIR	KIMSD_BASE+33		/* handle, ptr1 32-byte buffer; C=1, A=0 at end */
+#define	KIMSD_STAT	KIMSD_BASE+36		/* ptr1 path, ptr2 32-byte buffer */
+#define	KIMSD_FREE	KIMSD_BASE+39		/* -> pos: free clusters */
+#define	KIMSD_SYNC	KIMSD_BASE+42		/* write out cached data */
+#define	KIMSD_INFO	KIMSD_BASE+45		/* -> A: sectors per cluster */
 
 #define	KIMSD_ARGS	$05f0
 #define	KA_HANDLE	KIMSD_ARGS+0
