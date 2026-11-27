@@ -53,7 +53,7 @@ sd/kimsd.bin: sd/kimsd.s sd/kimsd.cfg ../../vendor/sdcard6502/src/*.s
 
 clean:
 	rm -f ${TRG} geckos.bin rom.lab rom.o65 rom-reloc.o65 data.bin \
-		sd/kimsd.o sd/kimsd.bin sd/kimsd.map card.img
+		sd/kimsd.o sd/kimsd.bin sd/kimsd.map card.img memcard.uf2
 	rm -rf card
 
 # Programs for the SD card (copy card/* to the card's root directory).
@@ -92,3 +92,18 @@ card.img: card
 	python3 test/make_card.py $@ card/*
 
 .PHONY: card
+
+# The KIM-1 programmable memory card (memcard/geckos.yaml): "make memcard
+# IP=<card address>" loads GeckOS and the memory map into the card over
+# Wi-Fi; "make memcard.uf2" makes a file to flash into the Pico so the card
+# starts with them.  MEMCFG is the card's memcfg tool.
+MEMCFG ?= ../../../kim-1-programmable-memory-card/tools/memcfg
+
+memcard: memcard/geckos.yaml ${TRG}
+	@test -n "${IP}" || { echo "usage: make memcard IP=<card address>"; exit 1; }
+	${MEMCFG} config ${IP} -i memcard/geckos.yaml
+
+memcard.uf2: memcard/geckos.yaml ${TRG}
+	${MEMCFG} setup -m memcard/geckos.yaml -o $@
+
+.PHONY: memcard

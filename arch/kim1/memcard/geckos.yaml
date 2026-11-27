@@ -1,0 +1,43 @@
+# Memory map for GeckOS on the KIM-1 programmable memory card
+# (https://github.com/eduardocasino/kim-1-programmable-memory-card),
+# alongside the KIM-1's own RAM ($0000-$03FF) and its RIOTs (or a
+# replacement such as a 6532 adapter) with the monitor ROM ($1400-$1FFF).
+#
+# Load it with "make memcard IP=<address>" from arch/kim1, or flash
+# memcard.uf2 ("make memcard.uf2") to make it the card's default.
+# Paths are relative to arch/kim1 (where memcfg is run).
+---
+# Everything off unless listed below
+start: 0x0000
+end: 0xffff
+enabled: false
+type: rom
+---
+# RAM above the KIM-1's own 1 KB: kernel and SD block data, SD sector cache
+start: 0x0400
+end: 0x13ff
+enabled: true
+type: ram
+---
+# Program memory (fssd buffers at $2000)
+start: 0x2000
+end: 0x9fff
+enabled: true
+type: ram
+---
+# GeckOS ROM, with the SD block at $DC00 (it ends below $FC00, so the same
+# image also runs on boards where $FC00-$FFFF is the KIM-1 monitor ROM)
+start: 0xa000
+end: 0xfbff
+enabled: true
+type: rom
+file: "rom.bin"
+fill: 0xff
+---
+# The 6502 vectors, as the KIM-1 monitor has them: NMI $1C1C,
+# RESET $1C22, IRQ $1C1F (the card does not handle the KIM-1's K7 line)
+start: 0xfffa
+end: 0xffff
+enabled: true
+type: rom
+data: '\x1c\x1c\x22\x1c\x1f\x1c'

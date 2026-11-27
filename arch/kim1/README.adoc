@@ -192,6 +192,34 @@ Wait for the prompt before typing the next command: keys typed while a
 program loads or prints, or while the card is still being written after
 a command, are lost.
 
+
+=== On the KIM-1 programmable memory card
+
+The https://github.com/eduardocasino/kim-1-programmable-memory-card[KIM-1
+programmable memory card] (a Raspberry Pi Pico W) can supply GeckOS's RAM
+and ROM in place of RAM and flash boards.  `memcard/geckos.yaml` gives RAM
+at `$0400-$13FF` and `$2000-$9FFF`, `rom.bin` at `$A000-$FBFF`, and the
+6502 vectors at `$FFFA-$FFFF`; the KIM-1 keeps its own RAM (`$0000-$03FF`)
+and the RIOTs and monitor ROM (`$1400-$1FFF`).
+
+Build the card's `memcfg` tool (in its `tools` directory; on a Mac,
+`brew install libyaml` first).  The Makefile expects it at
+`../../../kim-1-programmable-memory-card/tools/memcfg`; set `MEMCFG` if it is
+elsewhere.  Then, in `arch/kim1`:
+
+----
+make memcard IP=192.168.0.133    # load the map and rom.bin over Wi-Fi
+make memcard.uf2                 # or: a file to flash into the Pico
+----
+
+`make memcard` changes the running card: after a rebuild, it is the
+quickest way to try a new `rom.bin` (reset, then `A000 G`).  Flashing
+`memcard.uf2` (Pico in bootloader mode) makes the map and ROM what the card
+starts with.
+
+The card's K-1008 video emulation, if enabled, shows memory from the
+address set in its setup; with GeckOS that range is program RAM or ROM.
+
 == Memory map
 
 |===
