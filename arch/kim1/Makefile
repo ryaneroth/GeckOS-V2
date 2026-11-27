@@ -56,16 +56,17 @@ clean:
 
 # Programs for the SD card (copy card/* to the card's root directory).
 # lsh and lmon are built without their own echo: as with the KIM-1
-# monitor, the terminal echoes what is typed.
+# monitor, the terminal echoes what is typed.  lsh runs commands from the
+# root directory wherever the current directory is (LSH_ROOTCMD).
 CARDAPPS=card/lsh card/ls card/rm card/mv card/cat card/more card/wc card/hexdump \
-	card/ps card/kill card/lsmem card/lmon
+	card/ps card/kill card/lsmem card/lmon card/mkdir card/rmdir
 
 card: ${CARDAPPS}
 
 card/lsh: ../../apps/lsh/lsh.a65
 	@mkdir -p card
 	cd ../../apps/lsh && xa -XCA65 -I../../include -R -LOSA2KERNEL -LLIB6502 \
-		-DLSH_NOECHO lsh.a65 -o ../../arch/kim1/card/lsh
+		-DLSH_NOECHO -DLSH_ROOTCMD lsh.a65 -o ../../arch/kim1/card/lsh
 
 card/lmon: ../../apps/lmon/lmon.a65
 	@mkdir -p card

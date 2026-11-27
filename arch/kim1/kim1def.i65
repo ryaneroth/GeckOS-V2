@@ -21,38 +21,64 @@
  *
  *   $0008-$0053   kernel zeropage
  *   $0060-$00AB   lib6502 allocatable zeropage (Zerostart..Zeroend)
- *   $00AC-$00EB   SD block (sd/kimsd.s), incl. the driver's fixed $AF
+ *   $00AC-$00EB   SD block (sd/kimsd.s) zero page
  *   $00EC-$00FF   reserved for the KIM-1 monitor ($EF-$FF)
  *   $0100-$01FF   stack
  *   $0200-$02FF   PCBUF (kernel send buffer)
- *   $0400-$05FF   SD block variables, incl. the driver's fixed
- *                 $04F0-$04F5 and $05F6-$05F9
+ *   $0400-$05EF   SD block variables
+ *   $05F0-$05FF   KIMSD_ARGS: arguments for SD block calls
  *   $0600-$11FF   kernel and system data/bss
- *   $1200-$13FF   SD block sector buffer
+ *   $1200-$13FF   SD block sector cache
  *   $1700-$17FF   6530 I/O, timers and RAM ($17E7-$17FF used by the monitor)
  *   $1800-$1FFF   KIM-1 monitor ROM
- *   $2000-$21FF   fssd write buffer
- *   $2200-$9FFF   allocatable program memory
+ *   $2000-$20FF   fssd stream buffers (KIM_FSSDBUF)
+ *   $2100-$9FFF   allocatable program memory
  *   $A000-$DFFF   GeckOS ROM
  *   $E000-$FFEF   SD block ROM (jump table at $E000)
  */
-#define	KIM_SDBUF	$2000
-#define	KIM_MEMSTART	$2200
+#define	KIM_FSSDBUF	$2000
+#define	KIM_MEMSTART	$2100
 #define	KIM_MEMEND	$a000
 
-/* SD block jump table (sd/kimsd.s); pointers in A/X, A=0 on success */
+/*
+ * SD block jump table (sd/kimsd.s, the sdcard6502 FAT32 driver).  Arguments
+ * in KIMSD_ARGS; every call returns C=0, A=0 on success, or C=1 and A = a
+ * KFAT_ERR_* code.  A file or directory handle is KFAT_FILESIZE bytes.
+ */
 #define	KIMSD_INIT	$e000		/* mount the card */
-#define	KIMSD_OPEN	$e003		/* open 8.3 name */
-#define	KIMSD_READ_BYTE	$e006		/* A=byte, X=0; X=$FF at end */
-#define	KIMSD_SIZE	$e009		/* copy 4-byte size to (A/X) */
-#define	KIMSD_CREATE	$e00c		/* create/replace 8.3 name */
-#define	KIMSD_WRITE	$e00f		/* write 512 bytes from (A/X) */
-#define	KIMSD_FINISH	$e012		/* set length from 4 bytes at (A/X) */
-#define	KIMSD_DELETE	$e015		/* delete 8.3 name */
-#define	KIMSD_DIR_OPEN	$e018		/* start listing the root directory */
-#define	KIMSD_DIR_NEXT	$e01b		/* next 32-byte entry to (A/X), C=1 at end */
-#define	KIMSD_READ	$e01e		/* read up to N bytes: (A/X) = {addr, N};
-					   A = count, C=1 at end of file */
+#define	KIMSD_OPEN	$e003		/* handle, ptr1 path, mode */
+#define	KIMSD_READ	$e006		/* handle, ptr1 buffer, len -> len */
+#define	KIMSD_WRITE	$e009		/* handle, ptr1 buffer, len -> len */
+#define	KIMSD_CLOSE	$e00c		/* handle */
+#define	KIMSD_SEEK	$e00f		/* handle, pos */
+#define	KIMSD_DELETE	$e012		/* ptr1 path */
+#define	KIMSD_RENAME	$e015		/* ptr1 old path, ptr2 new path */
+#define	KIMSD_MKDIR	$e018		/* ptr1 path */
+#define	KIMSD_RMDIR	$e01b		/* ptr1 path */
+#define	KIMSD_OPENDIR	$e01e		/* handle, ptr1 path */
+#define	KIMSD_READDIR	$e021		/* handle, ptr1 32-byte buffer; C=1, A=0 at end */
+#define	KIMSD_STAT	$e024		/* ptr1 path, ptr2 32-byte buffer */
+#define	KIMSD_FREE	$e027		/* -> pos: free clusters */
+#define	KIMSD_SYNC	$e02a		/* write out cached data */
+#define	KIMSD_INFO	$e02d		/* -> A: sectors per cluster */
+
+#define	KIMSD_ARGS	$05f0
+#define	KA_HANDLE	KIMSD_ARGS+0
+#define	KA_PTR1		KIMSD_ARGS+2
+#define	KA_PTR2		KIMSD_ARGS+4
+#define	KA_LEN		KIMSD_ARGS+6
+#define	KA_POS		KIMSD_ARGS+8
+#define	KA_MODE		KIMSD_ARGS+12
+
+#define	KFAT_READ	$01		/* open modes */
+#define	KFAT_WRITE	$02
+#define	KFAT_CREATE	$04
+#define	KFAT_TRUNC	$08
+#define	KFAT_APPEND	$10
+#define	KFAT_EXCL	$20
+
+#define	KFAT_FILESIZE	30
+#define	KFAT_ERR_MAX	11		/* error codes 1..11 (vendor/sdcard6502) */
 
 /* 6530-003 at $1700: user I/O and the interval timer used for preemption */
 #define	KIM_PAD		$1700

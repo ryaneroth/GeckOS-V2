@@ -15,8 +15,103 @@ from the card.
   characters.
 * The scheduler timer is the `$1700` 6530's interval timer, whose interrupt
   comes out on PB7.  Jumper application connector pin A-15 (PB7) to expansion
-  connector pin E-4 (IRQ); see the KIM-1 User Manual, Appendix H, page H-7.
+  connector pin E-4 (IRQ): see <<timer-jumper>> below.
 * sdcard6502 SD interface on the `$1700` 6530's port A, with a FAT32 card.
+
+[[timer-jumper]]
+=== The timer jumper
+
+One wire from application connector pin A-15 (PB7) to expansion connector
+pin E-4 (IRQ) lets the `$1700` 6530's interval timer interrupt the CPU.
+GeckOS uses it as its scheduler tick.  On a stock KIM-1 the two pins are not
+connected.
+
+image::doc/timer-jumper.svg[The jumper: a wire from A-15 (PB7) on the application connector to E-4 (IRQ) on the expansion connector]
+
+Connector positions follow the manual's Figure 2.1.  The wire runs between
+the solder lugs of the two mating edge connectors, off the KIM-1 board
+itself.  The dots in the drawing mark which connector each end goes to, not
+where pin 15 or pin 4 sits along the edge.
+
+==== Where the pins are
+
+Each 44-pin edge has 22 numbered pins on one face and 22 lettered pins
+(A-Z, skipping G, I, O and Q) on the other.  A-15 and E-4 are both on the
+numbered face.  The numbered pins, from the manual's Figures 3.9 and 3.10
+(pages 32-33):
+
+[cols="1,2,1,2"]
+|===
+2+| Application connector (A) 2+| Expansion connector (E)
+| 1 | VSS (ground) | 1 | SYNC
+| 2 | PA3 | 2 | RDY
+| 3 | PA2 | 3 | Ø1
+| 4 | PA1 | *4* | *IRQ*
+| 5 | PA4 | 5 | RO
+| 6 | PA5 | 6 | NMI
+| 7 | PA6 | 7 | RST
+| 8 | PA7 | 8 | DB7
+| 9 | PB0 | 9 | DB6
+| 10 | PB1 | 10 | DB5
+| 11 | PB2 | 11 | DB4
+| 12 | PB3 | 12 | DB3
+| 13 | PB4 | 13 | DB2
+| 14 | PA0 | 14 | DB1
+| *15* | *PB7 (timer interrupt)* | 15 | DB0
+| 16 | PB5 | 16 | K6
+| 17 | keypad row 0 | 17 | SST OUT
+| 18 | keypad column F | 18 | -
+| 19 | keypad column B | 19 | -
+| 20 | keypad column E | 20 | -
+| 21 | keypad column A | 21 | VCC (+5 V)
+| 22 | keypad column D | 22 | VSS (ground)
+|===
+
+To find pin 1 before soldering, use a meter with the power off: A-1 and
+E-22 have continuity to ground.  With the power on, E-21 reads +5 V.  Count
+from there to pins 15 and 4.
+
+==== Fitting the wire
+
+. Turn the power off and take the mating connector off the A edge, as the
+  manual does when wiring power and the TTY (Chapter 2).
+. Solder a short insulated wire to the lug for pin 15, and its other end to
+  pin 4 of the E-side connector.  If your RAM expansion plugs into the E
+  edge, its board may bring IRQ out on a pad or header that is easier to
+  reach.
+. Do not add a pull-up resistor on PB7: the manual says to leave it out when
+  PB7 is wired to IRQ or NMI (Appendix H, page H-7).
+. Refit the A connector the right way round and power up.
+
+No software change is needed: PB7 is an input after reset, which is what the
+timer interrupt needs.  Wiring PB7 to E-6 (NMI) is the manual's other
+option, but GeckOS expects IRQ.
+
+==== Testing it from the monitor
+
+Key this in at `0200` and `0220`, set `0010` to `00`, and run from `0200`.
+Each timer interrupt (about one a millisecond) adds one to `0010`.  After a
+second, press RS and examine `0010`: with the jumper fitted it is no longer
+`00`; on a stock board it stays `00`.
+
+|===
+| Address | Bytes | Instruction | What it does
+| `0200` | `A9 20` | `LDA #$20` | handler address, low byte
+| `0202` | `8D FE 17` | `STA $17FE` | monitor's user IRQ vector
+| `0205` | `A9 02` | `LDA #$02` | high byte
+| `0207` | `8D FF 17` | `STA $17FF` |
+| `020A` | `A9 10` | `LDA #$10` | count 16 at /64: about 1 ms
+| `020C` | `8D 0E 17` | `STA $170E` | start the timer, interrupt enabled
+| `020F` | `58` | `CLI` | allow interrupts
+| `0210` | `4C 10 02` | `JMP $0210` | wait here
+| `0220` | `E6 10` | `INC $10` | count the interrupt
+| `0222` | `A9 10` | `LDA #$10` |
+| `0224` | `8D 0E 17` | `STA $170E` | reload: clears the interrupt
+| `0227` | `40` | `RTI` |
+|===
+
+In the emulator, `--timer-irq irq` models the jumper (and `--timer-irq none`,
+the default, a stock board).
 
 == Building
 
@@ -54,12 +149,21 @@ card takes about five seconds; the `#` prompt appears when it is ready.
 `test/session.py CARD.img COMMAND...` runs commands one after another and
 times them, for testing.
 
-In `lsh`: `ls`, `cat FILE`, `more FILE`, `rm FILE`, `mv OLD NEW`, `wc`,
-`hexdump`, `ps` (tasks), `kill PID`, `lsmem` (memory use), `lmon` (the
-machine-code monitor), redirection (`echo hi > note.txt`), and the
-built-in commands (`help`, `uname`, `echo`, `cd`, `pwd`).  Wait for the prompt before typing
-the next command: keys typed while a program loads or prints, or while
-the card is still being written after a command, are lost.
+In `lsh`: `ls [PATTERN]`, `cat FILE`, `more FILE`, `rm FILE`,
+`mv OLD NEW`, `mkdir DIR`, `rmdir DIR`, `wc`, `hexdump`, `ps` (tasks),
+`kill PID`, `lsmem` (memory use), `lmon` (the machine-code monitor),
+redirection (`echo hi > note.txt`, `echo more >> note.txt`), and the
+built-in commands (`help`, `uname`, `echo`, `cd`, `pwd`).
+
+Paths have `/` between directories (`cd games`, `cat /games/notes.txt`,
+`mv a.txt old/a.txt`).  Commands run from the root directory, wherever
+the current directory is; run a program elsewhere by its path
+(`./prog`).  `ls` takes a pattern with `*` and `?` (`ls *.txt`,
+`ls games/a*`), and ends with the free space on the card.  Names are 8.3.
+
+Wait for the prompt before typing the next command: keys typed while a
+program loads or prints, or while the card is still being written after
+a command, are lost.
 
 == Memory map
 
@@ -67,16 +171,17 @@ the card is still being written after a command, are lost.
 | Range | Use
 | `$0008-$0053` | kernel zeropage
 | `$0060-$00AB` | lib6502 zeropage allocation (`Zerostart`..`Zeroend`)
-| `$00AC-$00EB` | SD block zeropage (incl. the driver's fixed `$AF`)
+| `$00AC-$00EB` | SD block zeropage
 | `$00EC-$00FF` | KIM-1 monitor
 | `$0100-$01FF` | stack
 | `$0200-$02FF` | PCBUF (kernel send buffer)
-| `$0400-$05FF` | SD block variables (incl. the driver's fixed `$04F0-$04F7`, `$05F6-$05FD`)
+| `$0400-$05EF` | SD block variables
+| `$05F0-$05FF` | `KIMSD_ARGS`: arguments for SD block calls
 | `$0600-$11FF` | kernel and ROM program data and bss
-| `$1200-$13FF` | SD sector buffer
+| `$1200-$13FF` | SD sector cache
 | `$1700-$17FF` | 6530 I/O and timers; monitor RAM `$17E7-$17FF`
-| `$2000-$21FF` | `fssd` write buffer
-| `$2200-$9FFF` | program memory (lib6502)
+| `$2000-$20FF` | `fssd` stream buffers
+| `$2100-$9FFF` | program memory (lib6502)
 | `$A000-$DFFF` | GeckOS ROM
 | `$E000-$FFEF` | SD block ROM
 |===
@@ -92,11 +197,16 @@ the card is still being written after a command, are lost.
   interrupts off, reads each character with the second half of the monitor's
   `GETCH`, and counts timer ticks itself meanwhile.  Characters typed while
   a program is running or printing are lost.
-* `fssd.a65`: the SD file server.  Root directory only, 8.3 names (matched
-  without regard to case, listed in lower case), one open file at a time.
-* `sd/kimsd.s`: the SD block.  It sets up port A itself instead of calling
-  the driver's `via_init`, which would make PB7 an output and cut off (or
-  hold down) the timer interrupt.
+* `fssd.a65`: the SD file server.  Directories, 8.3 names (matched without
+  regard to case, listed in lower case), up to four files or listings open
+  at once.  It handles `FS_OPEN_RD`, `FS_OPEN_WR`, `FS_OPEN_OW`,
+  `FS_OPEN_AP` (append), `FS_OPEN_DR` (a directory, or a pattern in one),
+  `FS_DELETE`, `FS_RENAME`, `FS_MKDIR` and `FS_RMDIR`.
+* `sd/kimsd.s`: the SD block, the sdcard6502 driver
+  (`vendor/sdcard6502`) with a jump table at `$E000` for GeckOS's `xa`
+  code; arguments go in `KIMSD_ARGS` (`kim1def.i65`).  It sets up port A
+  itself instead of calling the driver's `via_init`, which would make PB7 an
+  output and cut off (or hold down) the timer interrupt.
 * Block stream calls: the kernel has `GETB` and `PUTB` (appended to the
   jump table), which copy a block between memory and a stream in one call.
   `fssd` reads the card with a block read from the SD sector buffer and
@@ -107,11 +217,18 @@ the card is still being written after a command, are lost.
 * Generic changes, all behind `#ifdef` (or new): `IDLE_HOOK` in `kyield`,
   `GETC_EMPTY_HOOK` in `getc`, `GETB`/`PUTB`, `Zeroend` in lib6502's
   zeropage allocator, block reads in `Fread` and the loader, `MON_NOECHO`
-  and `MON_SHARED` in `lmon`, `LSH_NOECHO` in `lsh`.
+  and `MON_SHARED` in `lmon`, `LSH_NOECHO` and `LSH_ROOTCMD` (commands
+  from the root directory) in `lsh`.
+* Fixes to generic code: lib6502's `Chdir` used a stale Y (so `cd ..` and
+  `cd /path` did not work), `lsh`'s `cd`, `set` and `source` skipped the
+  first character of their argument, and `Fcmd` did not put the current
+  directory in front of a relative second name for `FS_RENAME`.
 
 == Limitations
 
 * Loading programs takes a few seconds (`lsh` about five, `ls` about two),
   mostly reading the card over bit-banged SPI.
 * Without an SD card there is no shell (`lmon` is on the card, not in the ROM).
-* About 4 KB of the ROM is free.
+* `cd` does not check that the directory exists (as before: lib6502 keeps
+  the current directory itself).
+* About 700 bytes of the ROM are free.

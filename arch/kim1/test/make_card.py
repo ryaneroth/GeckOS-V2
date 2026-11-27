@@ -80,14 +80,17 @@ def main(path, sectors_per_cluster, files=()):
         fat = bytearray(FAT_SECTORS * SECTOR_SIZE)
         struct.pack_into("<I", fat, 0, 0x0FFFFFF8)
         struct.pack_into("<I", fat, 4, 0x0FFFFFFF)
-        struct.pack_into("<I", fat, ROOT_CLUSTER * 4, 0x0FFFFFFF)
 
-        # Optionally place files in the root directory, each in a
-        # contiguous cluster chain starting after the root cluster.
+        # The root directory: enough clusters for the files and an end
+        # marker.  Then each file in a contiguous cluster chain after it.
         data_start = PARTITION_START + RESERVED_SECTORS + FAT_COUNT * FAT_SECTORS
         cluster_bytes = sectors_per_cluster * SECTOR_SIZE
-        root = bytearray(cluster_bytes)
-        next_cluster = ROOT_CLUSTER + 1
+        root_clusters = -(-(len(files) + 1) * 32 // cluster_bytes)
+        for i in range(root_clusters):
+            link = ROOT_CLUSTER + i + 1 if i < root_clusters - 1 else 0x0FFFFFFF
+            struct.pack_into("<I", fat, (ROOT_CLUSTER + i) * 4, link)
+        root = bytearray(root_clusters * cluster_bytes)
+        next_cluster = ROOT_CLUSTER + root_clusters
         for slot, file_path in enumerate(files):
             data = open(file_path, "rb").read()
             count = max(1, -(-len(data) // cluster_bytes))
@@ -110,7 +113,7 @@ def main(path, sectors_per_cluster, files=()):
         if files:
             write_at(image, data_start, root)
             struct.pack_into("<I", fsinfo, 488,
-                             data_sectors // sectors_per_cluster - next_cluster + 1)
+                             data_sectors // sectors_per_cluster - (next_cluster - 2))
             struct.pack_into("<I", fsinfo, 492, next_cluster)
             write_at(image, PARTITION_START + 1, fsinfo)
 

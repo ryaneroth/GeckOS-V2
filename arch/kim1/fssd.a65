@@ -18,16 +18,18 @@
 ****************************************************************************/
 
 /*
- * Serves the root directory of a FAT32 SD card (sdcard6502 interface on
- * the $1700 6530's port A) as one GeckOS drive.  The FAT32 work is done
- * by the SD block in ROM at $E000 (sd/kimsd.s), called through its jump
- * table (KIMSD_* in kim1def.i65).
+ * Serves a FAT32 SD card (sdcard6502 interface on the $1700 6530's port A)
+ * as one GeckOS drive.  The FAT32 work is done by the SD block in ROM at
+ * $E000 (sd/kimsd.s), called through its jump table (KIMSD_* in
+ * kim1def.i65).
  *
- * Supported: FS_OPEN_RD, FS_OPEN_DR, FS_OPEN_WR, FS_OPEN_OW, FS_DELETE.
- * Names are 8.3 in the root directory (no subdirectories); they are
- * matched without regard to case and listed in lower case.  The driver
- * keeps one file position, so one file or directory listing is open at a
- * time; another open while one is in progress gets E_FLOCKED.
+ * Supported: FS_OPEN_RD, FS_OPEN_WR (new file), FS_OPEN_OW (create or
+ * replace), FS_OPEN_AP (append), FS_OPEN_DR (a directory, or a pattern
+ * with "*" and "?" in its last part; the listing ends with the free
+ * space), FS_DELETE, FS_RENAME (also into another directory), FS_MKDIR,
+ * FS_RMDIR.  Paths have "/" between directories; names are 8.3, matched
+ * without regard to case and listed in lower case.  Up to NSLOT files and
+ * listings are open at once.
  */
 
 #define	MODE_IDLE	0
@@ -35,7 +37,9 @@
 #define	MODE_DIR	2
 #define	MODE_WRITE	3
 
-#define	RBUFLEN		64	/* read buffer: the size of a stream */
+#define	NSLOT		4
+#define	BUFLEN		64	/* per open file: the size of a stream */
+#define	bufs		KIM_FSSDBUF	/* NSLOT * BUFLEN = 256 bytes */
 
           .(
 start     .word ende		; pointer to end of file in ROM
@@ -51,22 +55,21 @@ start     .word ende		; pointer to end of file in ROM
 owntask   .byt 0
 client    .byt 0
 cardok    .byt 0		; 1 if the card mounted
-mode      .byt 0
-str       .byt 0		; stream of the open file
-rbuf      .dsb RBUFLEN		; bytes read, waiting to go to the stream
-rlen      .byt 0
-rpos      .byt 0
-reof      .byt 0		; the file or listing has no more bytes
-rblk      .dsb 3		; PUTB parameters
-wblk      .dsb 3		; GETB parameters
+slot      .byt 0		; the slot being worked on
+nactive   .byt 0
+smode     .dsb NSLOT		; per slot: MODE_*
+sstr      .dsb NSLOT		; its stream
+slen      .dsb NSLOT		; bytes in its buffer
+spos      .dsb NSLOT		; bytes of those already passed on
+seof      .dsb NSLOT		; 1: no more to read; 2: free space sent too
+handles   .dsb NSLOT*KFAT_FILESIZE
+masks     .dsb NSLOT*11		; listing pattern, 8.3 with "?"
+blk       .dsb 3		; PUTB / GETB parameters
 cnt       .byt 0
-name83    .dsb 11		; FAT 8.3 name, space padded
 ent       .dsb 32		; FAT directory entry
-dbuf      .dsb 24		; GeckOS directory entry being sent
-dlen      .byt 0
-dpos      .byt 0
-wcnt      .word 0		; bytes in the sector buffer
-wsize     .dsb 4		; bytes written to the file
+path      .dsb 80		; a path being taken apart
+mask      .dsb 11
+dent      .dsb 24		; a GeckOS directory entry being made
 	.text
 
 /*****************************************************************/
@@ -74,12 +77,16 @@ wsize     .dsb 4		; bytes written to the file
 
 PRG       .(
           stx owntask
+	  ldx #NSLOT-1
+	  lda #MODE_IDLE
+clr	  sta smode,x
+	  dex
+	  bpl clr
 	  lda #0
-	  sta mode
 	  sta cardok
+	  sta nactive
 	  jsr KIMSD_INIT
-	  cmp #0		; status is in A (Z reflects X)
-	  bne nocard
+	  bcs nocard
 	  inc cardok
 nocard
 	  ; register one drive with the file manager (we inherit PCBUF
@@ -99,24 +106,86 @@ nocard
           bcc loop
           jmp TERM
 
-loop	  lda mode
+loop	  lda nactive
 	  bne busy
 	  sec			; nothing open: wait for a request
 	  .byt $24
-busy	  clc			; serving a file: just check for one
+busy	  clc			; serving files: just check for one
           jsr RECEIVE
           bcs serve
           jsr rxmess
-serve	  lda mode
-	  beq next
+serve	  ldx #NSLOT-1
+sloop	  stx slot
+	  lda smode,x
+	  beq snext
 	  cmp #MODE_WRITE
 	  beq w
 	  jsr doread
-	  jmp next
+	  jmp snext
 w	  jsr dowrite
-next	  jsr YIELD
+snext	  ldx slot
+	  dex
+	  bpl sloop
+	  jsr YIELD
 	  jmp loop
 	  .)
+
+/*****************************************************************/
+/* helpers                                                       */
+
+	  ; KA_HANDLE = the handle of the slot in X
+sethandle .(
+	  lda htablo,x
+	  sta KA_HANDLE
+	  lda htabhi,x
+	  sta KA_HANDLE+1
+	  rts
+	  .)
+
+	  ; the free slot in X (C=0), or C=1 if there is none
+freeslot  .(
+	  ldx #NSLOT-1
+l	  lda smode,x
+	  beq ok
+	  dex
+	  bpl l
+	  sec
+	  rts
+ok	  clc
+	  rts
+	  .)
+
+	  ; KA_PTR1 = the name in PCBUF at FS_OPEN_NAME (== FS_CMD_NAME)
+namearg	  .(
+	  lda #<PCBUF+FS_OPEN_NAME
+	  sta KA_PTR1
+	  lda #>PCBUF+FS_OPEN_NAME
+	  sta KA_PTR1+1
+	  rts
+	  .)
+
+	  ; the GeckOS error for driver error A
+errcode	  .(
+	  cmp #KFAT_ERR_MAX+1
+	  bcc ok
+	  lda #KFAT_ERR_MAX+1
+ok	  tax
+	  lda errtab,x
+	  rts
+	  .)
+
+errtab	  .byt E_OK, E_FNODRV, E_FNOFIL, E_FILEXIST, E_FDISKFULL, E_FDNEMPTY
+	  .byt E_FILLNAM, E_FNOPATH, E_FNOPATH, E_FWPROT, E_ILLPAR, E_FNODRV
+	  .byt E_ILLPAR
+
+htablo	  .byt <handles, <handles+KFAT_FILESIZE, <handles+2*KFAT_FILESIZE
+	  .byt <handles+3*KFAT_FILESIZE
+htabhi	  .byt >handles, >handles+KFAT_FILESIZE, >handles+2*KFAT_FILESIZE
+	  .byt >handles+3*KFAT_FILESIZE
+btablo	  .byt <bufs, <bufs+BUFLEN, <bufs+2*BUFLEN, <bufs+3*BUFLEN
+btabhi	  .byt >bufs, >bufs+BUFLEN, >bufs+2*BUFLEN, >bufs+3*BUFLEN
+boff	  .byt 0, BUFLEN, 2*BUFLEN, 3*BUFLEN	; (NSLOT*BUFLEN = 256)
+mtab	  .byt 0, 11, 22, 33
 
 /*****************************************************************/
 /* requests                                                      */
@@ -124,93 +193,88 @@ next	  jsr YIELD
 rxmess    .(
           stx client
 	  ldy cardok
-	  beq nodrv
-	  ldy mode
-	  bne locked
-          cmp #FS_OPEN_RD
+	  bne drv
+	  lda #E_FNODRV
+	  jmp reply
+drv       cmp #FS_OPEN_RD
           beq oprd
-          cmp #FS_OPEN_DR
-          beq opdr
           cmp #FS_OPEN_WR
           beq opwr
           cmp #FS_OPEN_OW
           beq opow
-          cmp #FS_DELETE
+          cmp #FS_OPEN_AP
+          beq opap
+          cmp #FS_OPEN_DR
+          bne cmds
+	  jmp opdr
+cmds      cmp #FS_DELETE
           beq del
+          cmp #FS_RENAME
+          beq ren
+          cmp #FS_MKDIR
+          beq mkd
+          cmp #FS_RMDIR
+          beq rmd
           lda #E_NOTIMP
           jmp reply
-nodrv	  lda #E_FNODRV
-	  jmp reply
-locked	  lda #E_FLOCKED
-	  jmp reply
-badname	  lda #E_FILLNAM
-	  jmp reply
-notfound  lda #E_FNOFIL
-	  jmp reply
 
-oprd	  ldy #FS_OPEN_NAME
-	  jsr mkname
-	  bcs badname
-	  jsr opennm
-	  cmp #0		; status is in A (Z reflects X)
-	  bne notfound
+oprd	  ldy #KFAT_READ
 	  lda #MODE_READ
-	  jmp opened
-
-opdr	  jsr KIMSD_DIR_OPEN
-	  lda #0
-	  sta dlen
-	  sta dpos
-	  lda #MODE_DIR
-	  jmp opened
-
-opwr	  ldy #FS_OPEN_NAME
-	  jsr mkname
-	  bcs badname
-	  jsr opennm
-	  cmp #0		; status is in A (Z reflects X)
-	  bne create		; not there: create it
-	  lda #E_FILEXIST
-	  jmp reply
-
-opow	  ldy #FS_OPEN_NAME
-	  jsr mkname
-	  bcs badname
-create	  lda #<name83
-	  ldx #>name83
-	  jsr KIMSD_CREATE	; replaces an existing file
-	  cmp #0		; status is in A (Z reflects X)
-	  beq created
-	  lda #E_FDISKFULL
-	  jmp reply
-created	  lda #0
-	  sta wcnt
-	  sta wcnt+1
-	  sta wsize
-	  sta wsize+1
-	  sta wsize+2
-	  sta wsize+3
+	  bne open
+opwr	  ldy #KFAT_WRITE+KFAT_CREATE+KFAT_EXCL
 	  lda #MODE_WRITE
-	  jmp opened
-
-del	  ldy #FS_CMD_NAME
-	  jsr mkname
-	  bcs badname
-	  lda #<name83
-	  ldx #>name83
-	  jsr KIMSD_DELETE
-	  cmp #0		; status is in A (Z reflects X)
-	  bne notfound
-	  lda #E_OK
+	  bne open
+opow	  ldy #KFAT_WRITE+KFAT_CREATE+KFAT_TRUNC
+	  lda #MODE_WRITE
+	  bne open
+opap	  ldy #KFAT_WRITE+KFAT_CREATE+KFAT_APPEND
+	  lda #MODE_WRITE
+open	  pha
+	  sty KA_MODE
+	  jsr freeslot
+	  bcc gotslot
+	  pla
+	  lda #E_FLOCKED
 	  jmp reply
+gotslot	  stx slot
+	  jsr sethandle
+	  jsr namearg
+	  jsr KIMSD_OPEN
+	  bcc opened
+	  tay
+	  pla
+	  tya
+fail	  jsr errcode
+	  jmp reply
+opened	  pla
+	  ldx slot
+	  jmp started
 
-opened	  sta mode
-	  lda #0
-	  sta rlen
-	  sta rpos
-	  sta reof
-	  lda PCBUF+FS_OPEN_STR
-	  sta str
+del	  jsr namearg
+	  jsr KIMSD_DELETE
+	  jmp done
+mkd	  jsr namearg
+	  jsr KIMSD_MKDIR
+	  jmp done
+rmd	  jsr namearg
+	  jsr KIMSD_RMDIR
+	  jmp done
+ren	  jsr namearg		; the new name follows the old one's 0
+	  ldy #FS_CMD_NAME
+rl	  lda PCBUF,y
+	  beq re
+	  iny
+	  bne rl
+re	  iny
+	  tya
+	  clc
+	  adc #<PCBUF
+	  sta KA_PTR2
+	  lda #>PCBUF
+	  adc #0
+	  sta KA_PTR2+1
+	  jsr KIMSD_RENAME
+done	  bcs fail
 	  lda #E_OK
 	  ; fall through
 &reply	  sta PCBUF+FS_X_ERR
@@ -223,336 +287,509 @@ opened	  sta mode
 	  jmp SEND
 	  .)
 
-opennm	  lda #<name83
-	  ldx #>name83
-	  jmp KIMSD_OPEN		; A=0 if found (callers test A)
+	  ; slot X is now open in mode A: set it going and reply
+started	  .(
+	  sta smode,x
+	  lda #0
+	  sta slen,x
+	  sta spos,x
+	  sta seof,x
+	  lda PCBUF+FS_OPEN_STR
+	  sta sstr,x
+	  inc nactive
+	  lda #E_OK
+	  jmp reply
+	  .)
+
+	  ; take slot X out of use (its file is closed)
+stop	  .(
+	  lda #MODE_IDLE
+	  sta smode,x
+	  dec nactive
+	  rts
+	  .)
 
 /*****************************************************************/
-/* mkname: turn the name at PCBUF,Y into a FAT 8.3 name in name83. */
-/* C=1 if it is not a valid root-directory 8.3 name.               */
+/* FS_OPEN_DR: a directory, or a pattern in one                  */
 
-mkname    .(
+opdr	  .(
+	  jsr freeslot
+	  bcc gotslot
+	  lda #E_FLOCKED
+	  jmp reply
+gotslot	  stx slot
+	  ; copy the name, noting where its last part starts and whether
+	  ; that has a "*" or "?" in it
+	  ldy #0
+	  sty last
+	  sty wild
+cp	  lda PCBUF+FS_OPEN_NAME,y
+	  sta path,y
+	  beq copied
+	  cmp #"/"
+	  bne nsl
+	  iny
+	  sty last
+	  lda #0
+	  sta wild
+	  beq cp
+nsl	  cmp #"*"
+	  beq w
+	  cmp #"?"
+	  bne nw
+w	  sta wild
+nw	  iny
+	  cpy #79
+	  bcc cp
+	  lda #E_FNAMLEN
+	  jmp reply
+copied	  lda wild
+	  bne pattern
+	  ; no pattern: list the path itself, all of it
+	  ldx #10
+	  lda #"?"
+qm	  sta mask,x
+	  dex
+	  bpl qm
+	  jsr opendir
+	  bcc listing
+	  cmp #8		; (KFAT_ERR NOTDIR) a file: list just that
+	  bne fail
+pattern	  ; list the directory before the last part, matching the last part
+	  ldy last
+	  jsr mkmask
+	  ldy last
+	  lda #0
+	  sta path,y
+	  jsr opendir
+	  bcs fail
+listing	  ldx slot		; the slot's pattern
+	  ldy mtab,x
+	  ldx #0
+cm	  lda mask,x
+	  sta masks,y
+	  iny
+	  inx
+	  cpx #11
+	  bcc cm
+	  ldx slot
+	  lda #MODE_DIR
+	  jmp started
+fail	  jsr errcode
+	  jmp reply
+
+opendir	  ldx slot
+	  jsr sethandle
+	  lda #<path
+	  sta KA_PTR1
+	  lda #>path
+	  sta KA_PTR1+1
+	  jmp KIMSD_OPENDIR
+
+	.bss
+last	  .byt 0
+wild	  .byt 0
+	.text
+	  .)
+
+/*****************************************************************/
+/* mkmask: the pattern at path,Y (to a 0 or "/") as an 8.3 mask    */
+/* in mask: "?" matches any character, "*" the rest of the name or */
+/* extension.  Without a ".", any extension matches.               */
+
+mkmask	  .(
 	  ldx #10
 	  lda #" "
-clr	  sta name83,x
+c	  sta mask,x
 	  dex
-	  bpl clr
-	  lda PCBUF,y
-	  cmp #"/"
-	  bne nosl
-	  iny			; a leading "/" is the root directory
-nosl	  ldx #0
-base	  lda PCBUF,y
-	  beq done
+	  bpl c
+	  ldx #0		; the name part
+	  lda #8
+	  jsr part
 	  cmp #"."
 	  beq ext
-	  jsr nmchar
-	  bcs bad
-	  cpx #8
-	  bcs bad
-	  sta name83,x
+	  ldx #8		; no extension given: any
+	  lda #"?"
+e	  sta mask,x
 	  inx
-	  iny
-	  bne base
-ext	  cpx #0
-	  beq bad
-	  iny
-	  ldx #8
-extc	  lda PCBUF,y
-	  beq ok
-	  jsr nmchar
-	  bcs bad
 	  cpx #11
-	  bcs bad
-	  sta name83,x
-	  inx
-	  iny
-	  bne extc
-done	  cpx #0
-	  beq bad
-ok	  clc
+	  bcc e
 	  rts
-bad	  sec
-	  rts
+ext	  iny
+	  ldx #8
+	  lda #11
+	  ; fall through: the extension part
 
-	  ; upper-case A; C=1 for characters a FAT name cannot hold
-nmchar	  cmp #"a"
-	  bcc nolc
-	  cmp #"z"+1
-	  bcs nolc
-	  and #$df
-nolc	  cmp #"!"
-	  bcc nmbad
+	  ; copy pattern characters to mask,X up to mask,A (the end of the
+	  ; part); stops at ".", "/" or 0, which it returns in A
+part	  sta pend
+pl	  lda path,y
+	  beq pd
 	  cmp #"/"
-	  beq nmbad
-	  cmp #"*"
-	  beq nmbad
-	  cmp #"?"
-	  beq nmbad
+	  beq pd
 	  cmp #"."
-	  beq nmbad
-	  cmp #$7f
-	  bcs nmbad
-	  clc
-	  rts
-nmbad	  sec
-	  rts
+	  beq pd
+	  cmp #"*"
+	  bne pc
+star	  lda #"?"		; the rest of the part
+	  cpx pend
+	  bcs sk
+	  sta mask,x
+	  inx
+	  bne star
+sk	  iny			; skip to the end of the part
+	  lda path,y
+	  beq pd
+	  cmp #"/"
+	  beq pd
+	  cmp #"."
+	  bne sk
+pd	  rts
+pc	  cmp #"a"
+	  bcc up
+	  cmp #"z"+1
+	  bcs up
+	  and #$df
+up	  cpx pend
+	  bcs over
+	  sta mask,x
+	  inx
+over	  iny
+	  bne pl
+
+	.bss
+pend	  .byt 0
+	.text
 	  .)
 
 /*****************************************************************/
 /* reading a file or directory: move bytes to the stream          */
 
 doread    .(
-	  lda rpos
-	  cmp rlen
+	  lda spos,x
+	  cmp slen,x
 	  bcc put		; bytes still waiting
-	  lda reof
-	  bne eof
-	  ; refill the buffer from the file or listing
+	  lda seof,x
+	  beq refill
+	  jmp eof
+refill	  ; refill the buffer
 	  lda #0
-	  sta rpos
-	  sta rlen
-	  lda mode
+	  sta spos,x
+	  sta slen,x
+	  lda smode,x
 	  cmp #MODE_READ
-	  bne fill
-	  ; a file: one block read from the SD sector buffer
-	  lda #<rbuf
-	  sta rblk
-	  lda #>rbuf
-	  sta rblk+1
-	  lda #RBUFLEN
-	  sta rblk+2
-	  lda #<rblk
-	  ldx #>rblk
+	  bne dir
+	  jsr sethandle
+	  lda btablo,x
+	  sta KA_PTR1
+	  lda btabhi,x
+	  sta KA_PTR1+1
+	  lda #BUFLEN
+	  sta KA_LEN
+	  lda #0
+	  sta KA_LEN+1
 	  jsr KIMSD_READ
-	  bcs fend
-	  sta rlen
+	  ldx slot
+	  bcs end
+	  lda KA_LEN
+	  beq end
+	  sta slen,x
 	  jmp put
-fill	  jsr getbyte		; listing: a byte at a time (uses X and Y)
-	  bcs fend
-	  ldy rlen
-	  sta rbuf,y
-	  iny
-	  sty rlen
-	  cpy #RBUFLEN
-	  bcc fill
-	  bcs put
-fend	  lda #1
-	  sta reof
-	  lda rlen
+dir	  jsr nextent		; a listing: one entry
+	  ldx slot
+	  bcc put
+end	  lda #1
+	  sta seof,x
+	  lda slen,x
 	  beq eof
 	  ; hand the waiting bytes to the stream in one kernel call
-put	  lda rpos
+put	  lda btablo,x
 	  clc
-	  adc #<rbuf
-	  sta rblk
-	  lda #>rbuf
+	  adc spos,x
+	  sta blk
+	  lda btabhi,x
 	  adc #0
-	  sta rblk+1
-	  lda rlen
+	  sta blk+1
+	  lda slen,x
 	  sec
-	  sbc rpos
-	  sta rblk+2
-	  ldx str
-	  lda #<rblk
-	  ldy #>rblk
+	  sbc spos,x
+	  sta blk+2
+	  lda sstr,x
+	  tax
+	  lda #<blk
+	  ldy #>blk
 	  jsr PUTB
+	  ldx slot
 	  bcs full
 	  clc
-	  adc rpos
-	  sta rpos
+	  adc spos,x
+	  sta spos,x
 	  rts
 full	  cmp #E_NUL
 	  beq gone		; reader has gone away
 	  rts			; stream full: carry on next round
-eof	  ldx str
+eof	  lda sstr,x
+	  tax
 	  lda #SC_EOF
 	  jsr STRCMD
-gone	  lda #MODE_IDLE
-	  sta mode
-	  rts
-	  .)
-
-	  ; next byte of the open file or directory listing; C=1 at end
-getbyte	  .(
-	  lda mode
-	  cmp #MODE_DIR
-	  beq dir
-	  jsr KIMSD_READ_BYTE
-	  cpx #0
-	  bne end
-	  clc
-	  rts
-end	  sec
-	  rts
-dir	  ldy dpos
-	  cpy dlen
-	  bcc have
-	  jsr nextent
-	  bcs end
-	  ldy #0
-have	  lda dbuf,y
-	  iny
-	  sty dpos
-	  clc
-	  rts
+	  ldx slot
+gone	  lda smode,x
+	  cmp #MODE_READ
+	  bne nofile
+	  jsr sethandle
+	  jsr KIMSD_CLOSE
+	  ldx slot
+nofile	  jmp stop
 	  .)
 
 /*****************************************************************/
-/* nextent: read the next FAT directory entry and turn it into a  */
-/* GeckOS one in dbuf (fdefs.i65: FS_DIR_*).  C=1 at the end.     */
+/* nextent: the next listing entry of slot X (matching its        */
+/* pattern) as a GeckOS one (fdefs.i65: FS_DIR_*) in the slot's   */
+/* buffer, and its length in slen.  After the last, an entry with  */
+/* the free space.  C=1 at the end.                               */
 
 nextent   .(
-	  lda #<ent
-	  ldx #>ent
-	  jsr KIMSD_DIR_NEXT
-	  bcc dgot
+	  lda seof,x
+	  beq next
+	  sec			; the end
 	  rts
-dgot	  lda ent+11
-	  and #$08		; volume label: not a dfile
-	  bne nextent
-	  ldx #3
-dsize	  lda ent+28,x
-	  sta dbuf+FS_DIR_LEN,x
-	  dex
-	  bpl dsize
-	  lda #0
-	  ldx #FS_DIR_YEAR
-ddate	  sta dbuf,x
+next	  ldx slot
+	  jsr sethandle
+	  lda #<ent
+	  sta KA_PTR1
+	  lda #>ent
+	  sta KA_PTR1+1
+	  jsr KIMSD_READDIR
+	  bcs last
+	  ; matches the pattern?
+	  ldx slot
+	  ldy mtab,x
+	  ldx #0
+m	  lda masks,y
+	  cmp #"?"
+	  beq mok
+	  cmp ent,x
+	  bne next
+mok	  iny
 	  inx
-	  cpx #FS_DIR_MODE
-	  bcc ddate
-	  lda ent+11
+	  cpx #11
+	  bcc m
+	  jmp format
+last	  ; then the free space (FS_DIR_MOD_FRE)
+	  ldx slot
+	  lda #2
+	  sta seof,x
+	  jsr KIMSD_FREE
+	  bcs end
+	  jsr KIMSD_INFO	; bytes = clusters * sectors per cluster * 512
+	  sta cnt
+	  lda #0		; ent+28 = clusters * 2 (512 = 2 * 256)
+	  sta ent+28
+	  lda KA_POS
+	  asl
+	  sta ent+29
+	  lda KA_POS+1
+	  rol
+	  sta ent+30
+	  lda KA_POS+2
+	  rol
+	  sta ent+31
+	  bcs big
+	  lda KA_POS+3
+	  bne big
+sh	  lsr cnt		; times sectors per cluster
+	  bcs fre
+	  asl ent+29
+	  rol ent+30
+	  rol ent+31
+	  bcc sh
+big	  lda #$ff		; (4 GB or more)
+	  sta ent+28
+	  sta ent+29
+	  sta ent+30
+	  sta ent+31
+fre	  lda #0
+	  sta ent+11
+	  sta ent+24
+	  sta ent+25
+	  sta ent+22
+	  sta ent+23
+	  lda #FS_DIR_MOD_FRE
+	  sta mode
+	  lda #0
+	  sta ent		; no name
+	  jmp build
+end	  sec
+	  rts
+
+format	  lda ent+11
 	  and #$10
-	  beq dfile
+	  beq file
 	  lda #FS_DIR_MOD_DIR
 	  .byt $2c
-dfile	  lda #FS_DIR_MOD_FIL
-	  sta dbuf+FS_DIR_MODE
+file	  lda #FS_DIR_MOD_FIL
+	  sta mode
+build	  ldy #FS_DIR_LEN
+sz	  lda ent+28,y
+	  sta dent,y
+	  iny
+	  cpy #FS_DIR_LEN+4
+	  bcc sz
+	  ; date and time: FAT date bits yyyyyyym mmmddddd (from 1980),
+	  ; time hhhhhmmm mmmsssss (seconds / 2)
+	  lda ent+25
+	  lsr
+	  clc
+	  adc #80
+	  ldy #FS_DIR_YEAR
+	  sta dent,y
+	  lda ent+25
+	  lsr
+	  lda ent+24
+	  ror
+	  lsr
+	  lsr
+	  lsr
+	  lsr
+	  ldy #FS_DIR_MONTH
+	  sta dent,y
+	  lda ent+24
+	  and #$1f
+	  iny
+	  sta dent,y		; day
+	  lda ent+23
+	  lsr
+	  lsr
+	  lsr
+	  iny
+	  sta dent,y		; hour
+	  lda ent+23
+	  and #7
+	  sta cnt
+	  lda ent+22
+	  asl cnt
+	  asl cnt
+	  asl cnt
+	  lsr
+	  lsr
+	  lsr
+	  lsr
+	  lsr
+	  ora cnt
+	  iny
+	  sta dent,y		; minute
+	  lda ent+22
+	  and #$1f
+	  asl
+	  iny
+	  sta dent,y		; second
+	  lda mode
+	  ldy #FS_DIR_MODE
+	  sta dent,y
+	  ; name, in lower case
 	  ldy #FS_DIR_NAME
 	  ldx #0
-dbase	  lda ent,x
+	  lda ent
+	  beq dterm
+nb	  lda ent,x
 	  cmp #" "
-	  beq dbend
-	  jsr dlower
-	  sta dbuf,y
+	  beq nbend
+	  jsr lower
+	  sta dent,y
 	  iny
 	  inx
 	  cpx #8
-	  bcc dbase
-dbend	  lda ent+8
+	  bcc nb
+nbend	  lda ent+8
 	  cmp #" "
 	  beq dterm
 	  lda #"."
-	  sta dbuf,y
+	  sta dent,y
 	  iny
 	  ldx #8
-dext	  lda ent,x
+ne	  lda ent,x
 	  cmp #" "
 	  beq dterm
-	  jsr dlower
-	  sta dbuf,y
+	  jsr lower
+	  sta dent,y
 	  iny
 	  inx
 	  cpx #11
-	  bcc dext
+	  bcc ne
 dterm	  lda #0
-	  sta dbuf,y
+	  sta dent,y
 	  iny
-	  sty dlen
+	  sty cnt		; the length
+	  ldx slot		; into the slot's buffer
+	  tya
+	  sta slen,x
 	  lda #0
-	  sta dpos
+	  sta spos,x
+	  lda boff,x
+	  tax
+	  ldy #0
+cploop	  lda dent,y
+	  sta bufs,x
+	  inx
+	  iny
+	  cpy cnt
+	  bcc cploop
 	  clc
 	  rts
 
-dlower	  cmp #"A"
-	  bcc dlw
+lower	  cmp #"A"
+	  bcc lw
 	  cmp #"Z"+1
-	  bcs dlw
+	  bcs lw
 	  ora #$20
-dlw	  rts
+lw	  rts
+
+	.bss
+mode	  .byt 0
+	.text
 	  .)
 
 /*****************************************************************/
 /* writing a file: move bytes from the stream to the card         */
 
 dowrite   .(
-	  ; take what the stream holds, straight into the sector buffer at
-	  ; wcnt: at most the room left (512 - wcnt, capped at 255)
-	  lda #<KIM_SDBUF
-	  clc
-	  adc wcnt
-	  sta wblk
-	  lda #>KIM_SDBUF
-	  adc wcnt+1
-	  sta wblk+1
-	  lda wcnt+1
-	  bne half2
-	  lda #255		; first half: plenty of room
-	  .byt $2c
-half2	  lda #0
-	  sec
-	  sbc wcnt		; second half: 256 - wcnt (0 = 256)
-	  sta wblk+2
-	  ldx str
-	  lda #<wblk
-	  ldy #>wblk
+	  lda btablo,x
+	  sta blk
+	  lda btabhi,x
+	  sta blk+1
+	  lda #BUFLEN
+	  sta blk+2
+	  lda sstr,x
+	  tax
+	  lda #<blk
+	  ldy #>blk
 	  jsr GETB
 	  bcs nodata
-	  sta cnt
-	  clc			; wsize += count
-	  adc wsize
-	  sta wsize
-	  bcc s1
-	  inc wsize+1
-	  bne s1
-	  inc wsize+2
-	  bne s1
-	  inc wsize+3
-s1	  lda cnt		; wcnt += count
-	  clc
-	  adc wcnt
-	  sta wcnt
-	  bcc s2
-	  inc wcnt+1
-s2	  lda wcnt+1
-	  cmp #2
-	  bcc done
-	  jsr flush		; 512 bytes: write the sector
+	  ldx slot
+	  sta KA_LEN
+	  lda #0
+	  sta KA_LEN+1
+	  jsr sethandle
+	  lda btablo,x
+	  sta KA_PTR1
+	  lda btabhi,x
+	  sta KA_PTR1+1
+	  jsr KIMSD_WRITE
 	  bcs fail
-done	  rts
+	  rts
 nodata	  cmp #E_EOF
 	  beq finish
 	  rts			; nothing yet: carry on next round
-finish	  lda wcnt
-	  ora wcnt+1
-	  beq last
-	  jsr flush		; write the partial last sector
-	  bcs fail
-last	  lda #<wsize
-	  ldx #>wsize
-	  jsr KIMSD_FINISH	; sets the file length
-fail	  ldx str
+fail	  ldx slot		; (the card is full)
+	  lda sstr,x
+	  tax
 	  lda #SC_NUL		; we stop reading the stream
 	  jsr STRCMD
-	  lda #MODE_IDLE
-	  sta mode
-	  rts
-	  .)
-
-flush	  .(
-	  lda #<KIM_SDBUF
-	  ldx #>KIM_SDBUF
-	  jsr KIMSD_WRITE
-	  cmp #0		; status is in A (Z reflects X)
-	  bne err
-	  lda #0
-	  sta wcnt
-	  sta wcnt+1
-	  clc
-	  rts
-err	  sec
-	  rts
+finish	  ldx slot
+	  jsr sethandle
+	  jsr KIMSD_CLOSE	; the size goes into the directory
+	  ldx slot
+	  jmp stop
 	  .)
 
 ende	  .)

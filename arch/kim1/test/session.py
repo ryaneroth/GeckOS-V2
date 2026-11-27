@@ -21,6 +21,8 @@ io.serial_rx_baud = 9600
 io.set_timer_irq("irq")
 io.riot_002.input_a &= 0xFE
 emu.set_sd_interface("sdcard6502")
+import os
+io.sd.card_type = os.environ.get("CARDTYPE", "sdhc")   # sdhc, sdsc, sdsc-v1
 emu.load_sd_image(card)
 emu.reset()
 emu.load_binary(HERE.parent / "rom.bin", 0xA000)
@@ -42,10 +44,38 @@ def text():
     return "".join(out).replace("\x00", "")
 
 
+TRACE = os.environ.get("TRACE")
+NAMES = {0xe003: "open", 0xe012: "delete", 0xe015: "rename", 0xe018: "mkdir",
+         0xe01b: "rmdir", 0xe01e: "opendir", 0xe024: "stat"}
+if TRACE:
+    emu.breakpoints = set(NAMES)
+
+
+def cstr(a):
+    ram = emu.bus.ram
+    out = b""
+    while ram[a] and len(out) < 80:
+        out += bytes([ram[a]])
+        a += 1
+    return out.decode("latin-1")
+
+
+def step():
+    emu.run(max_steps=1000)
+    if TRACE and emu.cpu.pc in NAMES:
+        ram = emu.bus.ram
+        p1 = ram[0x5f2] | ram[0x5f3] << 8
+        print(f"  [{NAMES[emu.cpu.pc]} {cstr(p1)!r} mode={ram[0x5fc]:02x}]")
+        bp = emu.breakpoints
+        emu.breakpoints = set()
+        emu.run(max_steps=1)
+        emu.breakpoints = bp
+
+
 def run_until(cond, limit_s):
     end = cycles[0] + int(limit_s * 1e6)
     while cycles[0] < end and not cond():
-        emu.run(max_steps=1000)
+        step()
 
 
 def type_line(line, gap_ms=100):
@@ -53,7 +83,7 @@ def type_line(line, gap_ms=100):
         emu.push_input(ch)
         end = cycles[0] + gap_ms * 1000
         while cycles[0] < end:
-            emu.run(max_steps=1000)
+            step()
 
 
 run_until(lambda: False, 0.05)
