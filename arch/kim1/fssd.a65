@@ -1,0 +1,502 @@
+/****************************************************************************
+
+    OS/A65 Version 2.0.0
+    Multitasking Operating System for 6502 Computers
+
+    fssd - FAT32 SD card filesystem for the KIM-1
+
+    This program is free software; you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation; either version 2 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+****************************************************************************/
+
+/*
+ * Serves the root directory of a FAT32 SD card (sdcard6502 interface on
+ * the $1700 6530's port A) as one GeckOS drive.  The FAT32 work is done
+ * by the SD block in ROM at $F000 (sd/kimsd.s), called through its jump
+ * table (KIMSD_* in kim1def.i65).
+ *
+ * Supported: FS_OPEN_RD, FS_OPEN_DR, FS_OPEN_WR, FS_OPEN_OW, FS_DELETE.
+ * Names are 8.3 in the root directory (no subdirectories); they are
+ * matched without regard to case and listed in lower case.  The driver
+ * keeps one file position, so one file or directory listing is open at a
+ * time; another open while one is in progress gets E_FLOCKED.
+ */
+
+#define	MODE_IDLE	0
+#define	MODE_READ	1
+#define	MODE_DIR	2
+#define	MODE_WRITE	3
+
+#define	BURST		64	/* bytes moved per scheduling round */
+
+          .(
+start     .word ende		; pointer to end of file in ROM
+          .byt  PK_FS+$80	; file type = filesystem + auto-execute bit
+          .word PRG		; execution start
+          .byt  4		; RAM size in 256-byte blocks
+	  .byt $80              ; fixed shared mem size (as fsdev)
+	  .byt  0		; priority
+          .word 0		; stdin, stdout/stderr device number
+          .asc  "fssd",0,0	; command line
+
+	.bss
+owntask   .byt 0
+client    .byt 0
+cardok    .byt 0		; 1 if the card mounted
+mode      .byt 0
+str       .byt 0		; stream of the open file
+havep     .byt 0		; a read byte is waiting to be put
+pend      .byt 0
+cnt       .byt 0
+name83    .dsb 11		; FAT 8.3 name, space padded
+ent       .dsb 32		; FAT directory entry
+dbuf      .dsb 24		; GeckOS directory entry being sent
+dlen      .byt 0
+dpos      .byt 0
+wcnt      .word 0		; bytes in the sector buffer
+wsize     .dsb 4		; bytes written to the file
+	.text
+
+/*****************************************************************/
+/* main loop                                                     */
+
+PRG       .(
+          stx owntask
+	  lda #0
+	  sta mode
+	  sta cardok
+	  jsr KIMSD_INIT
+	  cmp #0		; status is in A (Z reflects X)
+	  bne nocard
+	  inc cardok
+nocard
+	  ; register one drive with the file manager (we inherit PCBUF
+	  ; from FORK, as fsdev does)
+          lda #1
+          sta PCBUF+FM_REG_DRVS
+          lda owntask
+          sta PCBUF+FM_REG_ENV
+          lda #FM_REG
+          ldx #SEND_FM
+          ldy #2
+          jsr SEND
+	  php
+	  ldx #SEM_SENDBUF
+	  jsr VSEM
+	  plp
+          bcc loop
+          jmp TERM
+
+loop	  lda mode
+	  bne busy
+	  sec			; nothing open: wait for a request
+	  .byt $24
+busy	  clc			; serving a file: just check for one
+          jsr RECEIVE
+          bcs serve
+          jsr rxmess
+serve	  lda mode
+	  beq next
+	  cmp #MODE_WRITE
+	  beq w
+	  jsr doread
+	  jmp next
+w	  jsr dowrite
+next	  jsr YIELD
+	  jmp loop
+	  .)
+
+/*****************************************************************/
+/* requests                                                      */
+
+rxmess    .(
+          stx client
+	  ldy cardok
+	  beq nodrv
+	  ldy mode
+	  bne locked
+          cmp #FS_OPEN_RD
+          beq oprd
+          cmp #FS_OPEN_DR
+          beq opdr
+          cmp #FS_OPEN_WR
+          beq opwr
+          cmp #FS_OPEN_OW
+          beq opow
+          cmp #FS_DELETE
+          beq del
+          lda #E_NOTIMP
+          jmp reply
+nodrv	  lda #E_FNODRV
+	  jmp reply
+locked	  lda #E_FLOCKED
+	  jmp reply
+badname	  lda #E_FILLNAM
+	  jmp reply
+notfound  lda #E_FNOFIL
+	  jmp reply
+
+oprd	  ldy #FS_OPEN_NAME
+	  jsr mkname
+	  bcs badname
+	  jsr opennm
+	  cmp #0		; status is in A (Z reflects X)
+	  bne notfound
+	  lda #MODE_READ
+	  jmp opened
+
+opdr	  jsr KIMSD_DIR_OPEN
+	  lda #0
+	  sta dlen
+	  sta dpos
+	  lda #MODE_DIR
+	  jmp opened
+
+opwr	  ldy #FS_OPEN_NAME
+	  jsr mkname
+	  bcs badname
+	  jsr opennm
+	  cmp #0		; status is in A (Z reflects X)
+	  bne create		; not there: create it
+	  lda #E_FILEXIST
+	  jmp reply
+
+opow	  ldy #FS_OPEN_NAME
+	  jsr mkname
+	  bcs badname
+create	  lda #<name83
+	  ldx #>name83
+	  jsr KIMSD_CREATE	; replaces an existing file
+	  cmp #0		; status is in A (Z reflects X)
+	  beq created
+	  lda #E_FDISKFULL
+	  jmp reply
+created	  lda #0
+	  sta wcnt
+	  sta wcnt+1
+	  sta wsize
+	  sta wsize+1
+	  sta wsize+2
+	  sta wsize+3
+	  lda #MODE_WRITE
+	  jmp opened
+
+del	  ldy #FS_CMD_NAME
+	  jsr mkname
+	  bcs badname
+	  lda #<name83
+	  ldx #>name83
+	  jsr KIMSD_DELETE
+	  cmp #0		; status is in A (Z reflects X)
+	  bne notfound
+	  lda #E_OK
+	  jmp reply
+
+opened	  sta mode
+	  lda #0
+	  sta havep
+	  lda PCBUF+FS_OPEN_STR
+	  sta str
+	  lda #E_OK
+	  ; fall through
+&reply	  sta PCBUF+FS_X_ERR
+	  ldx owntask
+	  stx PCBUF+FS_X_ENV
+	  ldx #0
+	  stx PCBUF+FS_X_FIL
+	  ldy #FS_X_SLEN
+	  ldx client
+	  jmp SEND
+	  .)
+
+opennm	  lda #<name83
+	  ldx #>name83
+	  jmp KIMSD_OPEN		; A=0 if found (callers test A)
+
+/*****************************************************************/
+/* mkname: turn the name at PCBUF,Y into a FAT 8.3 name in name83. */
+/* C=1 if it is not a valid root-directory 8.3 name.               */
+
+mkname    .(
+	  ldx #10
+	  lda #" "
+clr	  sta name83,x
+	  dex
+	  bpl clr
+	  lda PCBUF,y
+	  cmp #"/"
+	  bne nosl
+	  iny			; a leading "/" is the root directory
+nosl	  ldx #0
+base	  lda PCBUF,y
+	  beq done
+	  cmp #"."
+	  beq ext
+	  jsr nmchar
+	  bcs bad
+	  cpx #8
+	  bcs bad
+	  sta name83,x
+	  inx
+	  iny
+	  bne base
+ext	  cpx #0
+	  beq bad
+	  iny
+	  ldx #8
+extc	  lda PCBUF,y
+	  beq ok
+	  jsr nmchar
+	  bcs bad
+	  cpx #11
+	  bcs bad
+	  sta name83,x
+	  inx
+	  iny
+	  bne extc
+done	  cpx #0
+	  beq bad
+ok	  clc
+	  rts
+bad	  sec
+	  rts
+
+	  ; upper-case A; C=1 for characters a FAT name cannot hold
+nmchar	  cmp #"a"
+	  bcc nolc
+	  cmp #"z"+1
+	  bcs nolc
+	  and #$df
+nolc	  cmp #"!"
+	  bcc nmbad
+	  cmp #"/"
+	  beq nmbad
+	  cmp #"*"
+	  beq nmbad
+	  cmp #"?"
+	  beq nmbad
+	  cmp #"."
+	  beq nmbad
+	  cmp #$7f
+	  bcs nmbad
+	  clc
+	  rts
+nmbad	  sec
+	  rts
+	  .)
+
+/*****************************************************************/
+/* reading a file or directory: move bytes to the stream          */
+
+doread    .(
+	  lda #BURST
+	  sta cnt
+loop	  lda havep
+	  bne put
+	  jsr getbyte
+	  bcs eof
+	  sta pend
+	  lda #1
+	  sta havep
+put	  lda pend
+	  ldx str
+	  jsr PUTC
+	  bcs full
+	  lda #0
+	  sta havep
+	  dec cnt
+	  bne loop
+	  rts
+full	  cmp #E_NUL
+	  beq gone		; reader has gone away
+	  rts			; stream full: carry on next round
+eof	  ldx str
+	  lda #SC_EOF
+	  jsr STRCMD
+gone	  lda #MODE_IDLE
+	  sta mode
+	  rts
+	  .)
+
+	  ; next byte of the open file or directory listing; C=1 at end
+getbyte	  .(
+	  lda mode
+	  cmp #MODE_DIR
+	  beq dir
+	  jsr KIMSD_READ_BYTE
+	  cpx #0
+	  bne end
+	  clc
+	  rts
+end	  sec
+	  rts
+dir	  ldy dpos
+	  cpy dlen
+	  bcc have
+	  jsr nextent
+	  bcs end
+	  ldy #0
+have	  lda dbuf,y
+	  iny
+	  sty dpos
+	  clc
+	  rts
+	  .)
+
+/*****************************************************************/
+/* nextent: read the next FAT directory entry and turn it into a  */
+/* GeckOS one in dbuf (fdefs.i65: FS_DIR_*).  C=1 at the end.     */
+
+nextent   .(
+	  lda #<ent
+	  ldx #>ent
+	  jsr KIMSD_DIR_NEXT
+	  bcc dgot
+	  rts
+dgot	  lda ent+11
+	  and #$08		; volume label: not a dfile
+	  bne nextent
+	  ldx #3
+dsize	  lda ent+28,x
+	  sta dbuf+FS_DIR_LEN,x
+	  dex
+	  bpl dsize
+	  lda #0
+	  ldx #FS_DIR_YEAR
+ddate	  sta dbuf,x
+	  inx
+	  cpx #FS_DIR_MODE
+	  bcc ddate
+	  lda ent+11
+	  and #$10
+	  beq dfile
+	  lda #FS_DIR_MOD_DIR
+	  .byt $2c
+dfile	  lda #FS_DIR_MOD_FIL
+	  sta dbuf+FS_DIR_MODE
+	  ldy #FS_DIR_NAME
+	  ldx #0
+dbase	  lda ent,x
+	  cmp #" "
+	  beq dbend
+	  jsr dlower
+	  sta dbuf,y
+	  iny
+	  inx
+	  cpx #8
+	  bcc dbase
+dbend	  lda ent+8
+	  cmp #" "
+	  beq dterm
+	  lda #"."
+	  sta dbuf,y
+	  iny
+	  ldx #8
+dext	  lda ent,x
+	  cmp #" "
+	  beq dterm
+	  jsr dlower
+	  sta dbuf,y
+	  iny
+	  inx
+	  cpx #11
+	  bcc dext
+dterm	  lda #0
+	  sta dbuf,y
+	  iny
+	  sty dlen
+	  lda #0
+	  sta dpos
+	  clc
+	  rts
+
+dlower	  cmp #"A"
+	  bcc dlw
+	  cmp #"Z"+1
+	  bcs dlw
+	  ora #$20
+dlw	  rts
+	  .)
+
+/*****************************************************************/
+/* writing a file: move bytes from the stream to the card         */
+
+dowrite   .(
+	  lda #BURST
+	  sta cnt
+loop	  ldx str
+	  jsr GETC
+	  bcs nodata
+	  jsr wbyte
+	  bcs fail
+	  dec cnt
+	  bne loop
+	  rts
+nodata	  cmp #E_EOF
+	  beq finish
+	  rts			; nothing yet: carry on next round
+finish	  lda wcnt
+	  ora wcnt+1
+	  beq last
+	  jsr flush		; write the partial last sector
+	  bcs fail
+last	  lda #<wsize
+	  ldx #>wsize
+	  jsr KIMSD_FINISH	; sets the file length
+fail	  ldx str
+	  lda #SC_NUL		; we stop reading the stream
+	  jsr STRCMD
+	  lda #MODE_IDLE
+	  sta mode
+	  rts
+	  .)
+
+	  ; add A to the sector buffer; write it when full.  C=1 on error
+wbyte	  .(
+	  ldx wcnt
+	  ldy wcnt+1
+	  bne hi
+	  sta KIM_SDBUF,x
+	  jmp count
+hi	  sta KIM_SDBUF+256,x
+count	  inc wsize
+	  bne c1
+	  inc wsize+1
+	  bne c1
+	  inc wsize+2
+	  bne c1
+	  inc wsize+3
+c1	  inc wcnt
+	  bne c2
+	  inc wcnt+1
+	  lda wcnt+1
+	  cmp #2
+	  bcs flush		; 512 bytes: write the sector
+c2	  clc
+	  rts
+	  .)
+
+flush	  .(
+	  lda #<KIM_SDBUF
+	  ldx #>KIM_SDBUF
+	  jsr KIMSD_WRITE
+	  cmp #0		; status is in A (Z reflects X)
+	  bne err
+	  lda #0
+	  sta wcnt
+	  sta wcnt+1
+	  clc
+	  rts
+err	  sec
+	  rts
+	  .)
+
+ende	  .)

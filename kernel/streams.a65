@@ -168,6 +168,16 @@ ssok
           lda #E_EOF
           .byt $2c
 empt1     lda #E_SEMPTY
+#ifdef GETC_EMPTY_HOOK
+	  ; architecture hook: a task found stream X empty (e.g. so a
+	  ; bit-banged console knows its reader is waiting for input).
+	  ; It must preserve A.  (Placed after the lda: the E_EOF path
+	  ; above skips that two-byte lda with a $2c BIT opcode.)
+	  cmp #E_SEMPTY
+	  bne gehdone
+	  GETC_EMPTY_HOOK
+gehdone
+#endif
           jmp xerr
           .)
 

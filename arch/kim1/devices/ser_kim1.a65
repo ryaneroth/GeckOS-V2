@@ -1,0 +1,327 @@
+/****************************************************************************
+
+    OS/A65 Version 2.0.0
+    Multitasking Operating System for 6502 Computers
+
+    KIM-1 bit-banged TTY serial device
+
+    This program is free software; you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation; either version 2 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+****************************************************************************/
+
+/*
+ * The KIM-1's TTY port has no UART: the monitor ROM times every bit in
+ * software, using the bit time it measured when you pressed RUBOUT after
+ * reset ($17F2/$17F3).  This driver reuses those ROM routines:
+ *
+ *  - Output: on every timer tick, up to TXBURST characters waiting in
+ *    the output stream are sent with the monitor's OUTCH.  Interrupts are
+ *    already off in the device handler, so the bit timing is undisturbed.
+ *    GeckOS terminal commands ($80-$FF) are dropped.  There is no echo:
+ *    as with the KIM-1 monitor, the terminal echoes what is typed.
+ *
+ *  - Input: a character can only be read if its start bit is caught as
+ *    it arrives (PA7 of the $1740 6530 going low); the rest of the
+ *    character is then read with the second half of the monitor's GETCH.
+ *    Tasks waiting for input loop on YIELD, so the kernel calls
+ *    kim_rxwait on every YIELD (IDLE_HOOK).  If the console's input
+ *    stream was just found empty (GETC_EMPTY_HOOK), it watches the line with
+ *    interrupts off, passes each character straight to the input
+ *    stream, and returns when one has arrived or after WAITTICKS ticks.
+ *    Ticks that come due while it waits are counted rather than taken
+ *    as interrupts, so nothing interrupts the watching.  Characters
+ *    typed while a task is busy computing (not yielding) or while output
+ *    is being sent can be lost, and a start bit that arrives while the
+ *    CPU is away from the line (kernel, scheduler) is caught late: that
+ *    is harmless as long as it is less than half a bit late.
+ */
+
+#define	RXBUFLEN	16	/* power of two */
+#define	TXBURST		6	/* characters sent per timer tick (~1 ms each at 9600) */
+#define	WAITTICKS	4	/* longest kim_rxwait stays, in timer ticks */
+
+          .(
+	  .word devend
+	  jmp prg
+	  .asc "ser", sernr, 0
+-sernr += 1
+
+	.bss
+status    .byt 0	/* DC_SW_RX/DC_SW_TX, bit 0: handshake (ignored) */
+instr     .byt 0	/* stream we send from */
+outstr    .byt 0	/* stream we receive into */
+rxbuf     .dsb RXBUFLEN
+rxw       .byt 0	/* write index (kim_rxwait) */
+rxr       .byt 0	/* read index (timer handler) */
+tcskip    .byt 0	/* terminal-command parameter bytes still to drop */
+delivered .byt 0	/* rxdeliver: something was passed on */
++kim_lastempty .byt 0	/* stream a task last found empty (GETC_EMPTY_HOOK) */
+	.text
+
+prg       cmp #DC_RES
+          beq devini
+          cmp #DC_IRQ
+          beq noirq
+          cmp #DC_TIMER
+          beq devtimer
+          jmp others
+
+noirq	  lda #E_NOIRQ
+	  clc
+	  rts
+
+devini    lda #$ff
+	  sta kim_lastempty
+	  lda #0
+	  sta tcskip
+          sta status
+          sta instr
+          sta outstr
+	  sta rxw
+	  sta rxr
+	  clc
+	  rts
+
+/*****************************************************************/
+/* timer tick: catch input, deliver it, send pending output      */
+
+devtimer  .(
+	  jsr rxdeliver		; received characters -> input stream
+	  ; output stream -> TTY
+	  bit status
+	  bvc txdone
+	  lda #TXBURST
+	  sta txcnt
+txloop	  ldx instr
+	  jsr GETC
+	  bcs txend
+	  ; GeckOS terminal commands ($80 and up, see tcdefs.i65) are for
+	  ; screen consoles; a serial terminal gets only plain characters.
+	  ldy tcskip
+	  bne skippar		; parameter byte of a terminal command
+	  cmp #$80
+	  bcs tcmd
+	  jsr KIM_OUTCH		; X preserved, Y used
+	  dec txcnt
+	  bne txloop
+	  beq txdone
+skippar	  dec tcskip
+	  jmp txloop
+tcmd	  ldy #2
+	  cmp #TC_CPOS		; followed by row and column
+	  beq setskip
+	  dey
+	  cmp #TC_ATTR		; followed by one byte
+	  beq setskip
+	  cmp #TC_FGCOL
+	  beq setskip
+	  dey
+setskip	  sty tcskip
+	  jmp txloop
+txend	  cmp #E_EOF
+	  bne txdone
+	  jsr txoff
+txdone	  lda #E_NOIRQ
+	  clc
+	  rts
+
+	.bss
+txcnt	  .byt 0
+	.text
+	  .)
+
+/*****************************************************************/
+/* rxdeliver: move received characters from rxbuf into the input    */
+/* stream.  Returns C=1 if at least one character was passed on.    */
+
+rxdeliver .(
+	  lda #0
+	  sta delivered
+	  bit status
+	  bpl done		; receiver off: keep them buffered
+loop	  ldy rxr
+	  cpy rxw
+	  beq done
+	  lda rxbuf,y
+	  ldx outstr
+	  jsr PUTC
+	  bcs done		; stream full: retry later
+	  lda #1
+	  sta delivered
+	  lda rxr
+	  clc
+	  adc #1
+	  and #RXBUFLEN-1
+	  sta rxr
+	  jmp loop
+done	  lda delivered
+	  cmp #1
+	  rts
+	  .)
+
+/*****************************************************************/
+/* kim_rxwait: called by the kernel when a task yields (IDLE_HOOK). */
+/* With interrupts off, watch the receive line.  A character that   */
+/* arrives is read and passed straight to the input stream, and the */
+/* hook returns so the waiting task can use it.  Timer ticks that   */
+/* come due meanwhile are counted here instead of interrupting;     */
+/* after WAITTICKS of them the hook returns too, so other tasks     */
+/* still run.  Before returning it makes the timer expire at once,  */
+/* so the kernel gets its tick (devices, scheduling) as soon as     */
+/* interrupts are back on.  Preserves A, X and Y.                   */
+
++kim_rxwait .(
+	  php
+	  pha
+	  txa
+	  pha
+	  tya
+	  pha
+	  ; only wait if the yielding task (or the one before it) just found
+	  ; the console's input stream empty: other tasks yield to let the
+	  ; rest of the system run, and must not be held up here
+	  ldx kim_lastempty
+	  lda #$ff
+	  sta kim_lastempty
+	  bit status
+	  bpl nowait		; receiver off
+	  cpx outstr
+	  bne nowait
+	  sei
+	  lda #WAITTICKS
+	  sta waitcnt
+loop	  lda KIM_SAD
+	  bpl got		; PA7 low: start bit
+	  bit KIM_TIMER_STAT
+	  bpl loop		; no tick due
+	  lda #KIM_TICK		; count the tick here: reload the timer,
+	  sta KIM_TIMER1024I	; which also clears its interrupt
+	  dec waitcnt
+	  bne loop
+	  beq done
+got	  jsr rxchar		; then return at once: the forced tick
+				; below runs the timer handler, which
+				; passes the character on (calling PUTC
+				; from here would use more of the small
+				; kernel stack)
+done	  lda #1		; hand a tick to the kernel right away
+	  sta KIM_TIMER1I
+nowait	  pla
+	  tay
+	  pla
+	  tax
+	  pla
+	  plp
+	  rts
+
+	.bss
+waitcnt	  .byt 0
+	.text
+	  .)
+
+/*****************************************************************/
+/* rxchar: a start bit has just been seen; read the character with */
+/* the monitor's bit timing and add it to rxbuf.                   */
+
+rxchar	  .(
+	  stx $fd		; GETCH saves X here and restores it
+	  ldx #8
+	  jsr KIM_GETBITS	; finish reading the character into A
+	  ldx rxw
+	  sta rxbuf,x
+	  inx
+	  txa
+	  and #RXBUFLEN-1
+	  cmp rxr
+	  beq full		; buffer full: drop the character
+	  sta rxw
+full	  rts
+	  .)
+
+/*****************************************************************/
+/* stream and control commands (as in the other serial drivers)  */
+
+others    cmp #DC_GS
+          bne o1
+          lda status
+          and #DC_SW_TX
+          bne devonx
+          tya
+          sta instr
+          jmp ok
+devonx    jmp devon
+o1        cmp #DC_PS
+          bne o2
+          lda status
+          and #DC_SW_RX
+          bne devonx
+          tya
+          sta outstr
+okx       jmp ok
+o2        cmp #DC_RX_ON
+          bne o3
+          lda #DC_SW_RX
+          bne o2a
+o3        cmp #DC_TX_ON
+          bne o4
+          lda #DC_SW_TX
+o2a       ora status
+          sta status
+          bne okx
+o4        cmp #DC_RX_OFF
+          bne o5
+rxoff     lda status
+          and #DC_SW_RX
+          beq devoffx
+          ldx outstr
+          lda #SC_EOF
+          jsr STRCMD
+          lda status
+          and #255-DC_SW_RX
+          sta status
+	  jmp ok
+devoffx   jmp devoff
+o5        cmp #DC_TX_OFF
+          bne o6
+txoff     lda status
+          and #DC_SW_TX
+          beq devoffx
+          ldx instr
+          lda #SC_NUL
+          jsr STRCMD
+          lda status
+          and #255-DC_SW_TX
+          sta status
+          jmp ok
+o6        cmp #DC_HS
+          beq ok		; no handshake lines
+	  cmp #DC_SPD
+	  beq ok		; speed is set by the monitor (RUBOUT)
+          cmp #DC_ST
+          beq ok
+          cmp #DC_EXIT
+          bne onotimp
+          jsr rxoff
+          jsr txoff
+          jmp ok
+
+ok        lda #E_OK
+          .byt $2c
+devon     lda #E_DON
+          .byt $2c
+devoff    lda #E_DOFF
+          .byt $2c
+onotimp   lda #E_NOTIMP
+          cmp #1
+          rts
+
+devend    .)
+

@@ -695,7 +695,9 @@ nolf	sta prev
 	cmp #32
 	bcc l0
 
-	jsr putc
+#ifndef LSH_NOECHO
+	jsr putc		; echo (LSH_NOECHO: the terminal echoes)
+#endif
 	sta buf,y
 	iny
 	cpy #BUFLEN
@@ -707,7 +709,9 @@ backspace
 	cpy #0
 	beq l0
 	dey
+#ifndef LSH_NOECHO
 	jsr putc
+#endif
 	jmp l0
 
 endline	lda #0

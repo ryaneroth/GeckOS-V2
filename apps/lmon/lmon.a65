@@ -91,7 +91,11 @@ start     .word PRGEND                  ; pointer to end of file in ROM
           .byt  MON_SHEXE               ; file type = prg + auto-execute bit
           .word PRG1                    ; execution start
           .byt  16                      ; RAM size in 256-byte blocks
+#ifdef MON_SHARED
+          .byt  MON_SHARED              ; shared mem size in 256-byte blocks
+#else
           .byt  >$ff-ROMSTART; $ff-start ; shared mem size in 256-byte blocks
+#endif
           .byt  0                       ; priority
           .byt  MON_SHDEV, MON_SHDEV    ; stdin, stdout/stderr device number
           .asc  "mon",0,0,0,0 ; command line
@@ -525,11 +529,15 @@ mo1a     ; cmp #127		; delete
 del	 ; lda #TC_BS
 	  cpy #0:beq MO1
           dey
+#ifndef MON_NOECHO
           jsr SEROUT
+#endif
           jmp MO1
 
 MO1A      STA IOBUF,Y
-          jsr SEROUT
+#ifndef MON_NOECHO
+          jsr SEROUT		; echo (MON_NOECHO: the terminal echoes)
+#endif
           INY:CPY #MAXLEN
           BCC MO1:bcs MO2
 MO2S      sec:.byt $24

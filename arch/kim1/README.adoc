@@ -1,0 +1,108 @@
+= GeckOS for the KIM-1
+
+A port of GeckOS/A65 to the MOS KIM-1: a 24 KB ROM image for `$A000`, with
+the bit-banged KIM-1 serial port as the console and an
+https://github.com/ryaneroth/sdcard6502[sdcard6502] FAT32 SD card as drive
+`b:`.  At boot, `init` starts the SD file server and loads the shell, `lsh`,
+from the card.
+
+== Hardware
+
+* KIM-1 with RAM at `$0000-$13FF` and `$2000-$9FFF`, and a 24 KB ROM at
+  `$A000`.
+* Serial terminal on the KIM-1 TTY port.  Set the terminal to echo locally,
+  as for the KIM-1 monitor: neither the monitor nor GeckOS echoes typed
+  characters.
+* The scheduler timer is the `$1700` 6530's interval timer, whose interrupt
+  comes out on PB7.  Jumper application connector pin A-15 (PB7) to expansion
+  connector pin E-4 (IRQ); see the KIM-1 User Manual, Appendix H, page H-7.
+* sdcard6502 SD interface on the `$1700` 6530's port A, with a FAT32 card.
+
+== Building
+
+Needs `xa` (xa65), cc65 (`ca65`, `ld65`) and Python 3.
+
+----
+git submodule update --init      # vendor/sdcard6502
+cd arch/kim1
+make                             # rom.bin: flash at $A000
+make card                        # card/: copy to the SD card's root
+make card.img                    # card.img: a card image for the emulator
+----
+
+`rom.bin` is the GeckOS part (code at `$A000`, linked with `xa` and
+`reloc65`) padded to `$F000`, followed by the SD block (`sd/kimsd.s`, the
+sdcard6502 driver assembled with `ca65`, jump table at `$F000`).
+
+== Running
+
+On the KIM-1: flash `rom.bin` at `$A000`, put the files from `card/` on the
+SD card, reset, press Return so the monitor can measure the baud rate (9600
+works), then type `A000` and `G`.
+
+In the emulator (from the workspace root):
+
+----
+python3 -m kim1emu.cli --map-bin geckos/arch/kim1/rom.bin@0xA000 \
+  --sd-image geckos/arch/kim1/card.img --save-sd-image geckos/arch/kim1/card.img \
+  --sd-hw sdcard6502 --serial --serial-rx-baud 9600 --timer-irq irq
+----
+
+Type `A000`, a space, wait for `A000 4C`, then `G`.  Loading `lsh` from the
+card takes about ten seconds; the `#` prompt appears when it is ready.
+`test/boot.py` boots the same way and types a given command line, for
+testing.
+
+In `lsh`: `ls`, `cat FILE`, `more FILE`, `rm FILE`, `mv OLD NEW`, `wc`,
+`hexdump`, redirection (`echo hi > note.txt`), and the built-in commands
+(`help`, `uname`, `echo`, `cd`, `pwd`).  Wait for the prompt before typing
+the next command: keys typed while a program loads or prints are lost.
+
+== Memory map
+
+|===
+| Range | Use
+| `$0008-$0053` | kernel zeropage
+| `$0060-$00AB` | lib6502 zeropage allocation (`Zerostart`..`Zeroend`)
+| `$00AC-$00EB` | SD block zeropage (incl. the driver's fixed `$AF`)
+| `$00EC-$00FF` | KIM-1 monitor
+| `$0100-$01FF` | stack
+| `$0200-$02FF` | PCBUF (kernel send buffer)
+| `$0400-$05FF` | SD block variables (incl. the driver's fixed `$04F0-$04F5`, `$05F6-$05F9`)
+| `$0600-$11FF` | kernel and ROM program data and bss
+| `$1200-$13FF` | SD sector buffer
+| `$1700-$17FF` | 6530 I/O and timers; monitor RAM `$17E7-$17FF`
+| `$2000-$21FF` | `fssd` write buffer
+| `$2200-$9FFF` | program memory (lib6502)
+| `$A000-$EFFF` | GeckOS ROM
+| `$F000-$FFEF` | SD block ROM
+|===
+
+== Port details
+
+* `kernel/kinit.a65`: points the monitor's user IRQ vector (`$17FE`) at the
+  kernel, and runs the 6530 timer at 1024 * 10 clocks per tick.
+* `devices/ser_kim1.a65`: the console.  Output uses the monitor's `OUTCH`.
+  Input has no UART, so a character is only read if its start bit is caught:
+  when the console's reader finds its input empty (kernel `GETC_EMPTY_HOOK`)
+  and yields (kernel `IDLE_HOOK`), the driver watches the receive line with
+  interrupts off, reads each character with the second half of the monitor's
+  `GETCH`, and counts timer ticks itself meanwhile.  Characters typed while
+  a program is running or printing are lost.
+* `fssd.a65`: the SD file server.  Root directory only, 8.3 names (matched
+  without regard to case, listed in lower case), one open file at a time.
+* `sd/kimsd.s`: the SD block.  It sets up port A itself instead of calling
+  the driver's `via_init`, which would make PB7 an output and cut off (or
+  hold down) the timer interrupt.
+* Generic changes, all behind `#ifdef`: `IDLE_HOOK` in `kyield`,
+  `GETC_EMPTY_HOOK` in `getc`, `Zeroend` in lib6502's zeropage allocator,
+  `MON_NOECHO` and `MON_SHARED` in `lmon`, `LSH_NOECHO` in `lsh`.
+* `lmon` is in the ROM but not started (both shells would read the same
+  console); it is reachable only if `lsh` is not.
+
+== Limitations
+
+* Loading programs is slow (`lsh` takes about ten seconds): GeckOS streams
+  move one byte per kernel call.
+* Without an SD card there is no shell.
+* The ROM is nearly full (about 150 bytes free).

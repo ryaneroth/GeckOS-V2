@@ -1,0 +1,90 @@
+/****************************************************************************
+
+    OS/A65 Version 2.0.0
+    Multitasking Operating System for 6502 Computers
+
+    Copyright (C) 1989-1998 Andre Fachat
+
+    This program is free software; you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation; either version 2 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with this program; if not, write to the Free Software
+    Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
+
+****************************************************************************/
+
+/***************************************************************************
+ *
+ * KIM-1 kernel hardware initialization.
+ *
+ * Included in the kernel's RESET routine after "sei:cld".  Sets up the
+ * stack, hooks the kernel interrupt entry into the KIM-1 monitor's user
+ * IRQ vector, and starts the preemption timer.
+ *
+ * Interrupts reach the CPU through the monitor ROM, whose IRQ handler is
+ * just "JMP ($17FE)"; BRK arrives the same way.  The interval timer of the
+ * $1700 6530 signals on PB7, which must be jumpered to IRQ (application
+ * connector A-15 to expansion connector E-4; KIM-1 User Manual, Appendix
+ * H, page H-7).  PB7 is an input after reset, which is what the timer
+ * interrupt needs.
+ */
+
+/*
+ * init stack pointer for system stack
+ */
+	  ldx #<-1
+	  txs
+
+/*
+ * IRQ and BRK enter the kernel through the monitor's user vector.
+ */
+	  lda #<pirq
+	  sta KIM_IRQV
+	  lda #>pirq
+	  sta KIM_IRQV+1
+
+/*
+ * Start the preemption timer: one tick every KIM_TICK * 1024 clocks,
+ * with the timer interrupt enabled.
+ */
+	  lda #KIM_TICK
+	  sta KIM_TIMER1024I
+
+/*
+ * The KIM-1 runs at 1 MHz.
+ */
+#define	GETFREQ()	lda #0
+
+/*
+ * display hardware errors (no LED port on the KIM-1)
+ */
+#undef	LEDPORT
+#undef	LED_LED
+#define	H_ERROR
+
+/*
+ * Check for and clear the timer interrupt: C=1 if the timer has passed
+ * zero.  Reloading the timer clears its interrupt and starts the next
+ * tick (lda/sta leave C alone).
+ */
+#define CHECKTIMER()    \
+	lda KIM_TIMER_STAT	:/* bit 7 set: timer passed zero */\
+	asl			:/* into C */\
+	lda #KIM_TICK		:\
+	sta KIM_TIMER1024I	:/* reload, clears the interrupt */
+
+/*
+ * no memory management
+ */
+#undef	SAVEMEM
+#undef	RESTOREMEM
+#define	STARTMEM()
+

@@ -1,0 +1,11 @@
+rom.bin
+geckos.bin
+rom.lab
+rom.o65
+rom-reloc.o65
+data.bin
+sd/kimsd.o
+sd/kimsd.bin
+sd/kimsd.map
+card/
+card.img
