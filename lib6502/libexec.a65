@@ -594,6 +594,16 @@ ende	rts
 ;.byt 2
 	sty zth+1
 	sta zth
+	; the new program gets its command line in a/y, as with Forkto
+	; (doload copied it to LT_CMDPARS)
+	lda zta
+	clc
+	adc #<LT_CMDPARS
+	pha
+	lda zta+1
+	adc #>LT_CMDPARS
+	tay
+	pla
 	jsr doit
 	jmp term
 doit

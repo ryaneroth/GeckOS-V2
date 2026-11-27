@@ -12,7 +12,10 @@ from the card.
   `$A000`.
 * Serial terminal on the KIM-1 TTY port.  Set the terminal to echo locally,
   as for the KIM-1 monitor: neither the monitor nor GeckOS echoes typed
-  characters.
+  characters.  Set its flow control to XON/XOFF (software): GeckOS holds
+  back what you type while it is busy, and the terminal sends it when the
+  console is ready.  Without it, characters typed while a program runs or
+  prints are lost.
 * The scheduler timer is the `$1700` 6530's interval timer, whose interrupt
   comes out on PB7.  Jumper application connector pin A-15 (PB7) to expansion
   connector pin E-4 (IRQ): see <<timer-jumper>> below.
@@ -182,6 +185,8 @@ In `lsh`: `ls [PATTERN]`, `cat FILE`, `more FILE`, `rm FILE`,
 redirection (`echo hi > note.txt`, `echo more >> note.txt`), and the
 built-in commands (`help`, `uname`, `echo`, `cd`, `pwd`).
 
+The card also has GeckOS's network programs; see <<network>>.
+
 Paths have `/` between directories (`cd games`, `cat /games/notes.txt`,
 `mv a.txt old/a.txt`).  Commands run from the root directory, wherever
 the current directory is; run a program elsewhere by its path
@@ -220,6 +225,45 @@ starts with.
 The card's K-1008 video emulation, if enabled, shows memory from the
 address set in its setup; with GeckOS that range is program RAM or ROM.
 
+[[network]]
+== Network
+
+With the KIM-1 programmable memory card running its `kim-net` firmware
+(https://github.com/ryaneroth/kim-1-programmable-memory-card, branch
+`kim-net`), GeckOS has a network port: device `ser2`
+(`devices/ser_kimnet.a65`), registers at `$FBF0`, turned on by the
+`KNET` block in `memcard/geckos.yaml`.  GeckOS speaks SLIP over it, and the
+card carries the packets to and from its WiFi network, answering ARP for
+the KIM-1's address, so the KIM-1 is a host of its own on the LAN.  Give
+it an unused address on your network (outside the DHCP range), in the
+`KNET` block (bytes 4-7) and on the daemon's command line.
+
+The TCP/IP stack is a program on the card, loaded only when wanted: start
+one in the background, and `kill` it (see `ps`) to free its memory.
+
+----
+slipd -i 192.168.0.134 a:ser2 &
+----
+
+|===
+| Daemon | Size | Services
+| `slipd` | 22 KB | ping, echo/discard/chargen, web server (port 80), telnet (port 23), sockets for `telnet`
+| `sliprshd` | 15 KB | ping, telnet
+| `slipmind` | 15 KB | ping, sockets for client programs (`telnet`)
+| `slipwwwd` | 15 KB | ping, web server
+| `slipfsd` | 15 KB | ping, the FSTCP file server client
+|===
+
+Telnet logins use `tlogin`'s built-in user `c64`, password `guest`, and
+run `b:lsh`.  With `slipd` there is little memory left in a telnet session
+beyond the shell's built-in commands; `sliprshd` leaves room to run
+programs.  `telnet a.b.c.d` (with `slipd` or `slipmind` running) is the
+client.
+
+`test/net.py CARD.img [daemon]` runs a daemon in the emulator against a
+model of the port (`kim1emu/kimnet.py`), with Python as the rest of the
+network: ping, a TCP echo and a telnet login.
+
 == Memory map
 
 |===
@@ -238,7 +282,8 @@ address set in its setup; with GeckOS that range is program RAM or ROM.
 | `$2000-$20FF` | `fssd` stream buffers
 | `$2100-$9FFF` | program memory (lib6502)
 | `$A000-$DBFF` | GeckOS ROM
-| `$DC00-$FBFF` | SD block ROM
+| `$DC00-$FBEF` | SD block ROM
+| `$FBF0-$FBFF` | the memory card's network port (KIMNET), when there is one
 | `$FC00-$FFFF` | KIM-1 monitor ROM (as `$1C00`): the 6502 vectors
 |===
 
@@ -250,9 +295,13 @@ address set in its setup; with GeckOS that range is program RAM or ROM.
   Input has no UART, so a character is only read if its start bit is caught:
   when the console's reader finds its input empty (kernel `GETC_EMPTY_HOOK`)
   and yields (kernel `IDLE_HOOK`), the driver watches the receive line with
-  interrupts off, reads each character with the second half of the monitor's
-  `GETCH`, and counts timer ticks itself meanwhile.  Characters typed while
-  a program is running or printing are lost.
+  interrupts off, reads each character with the monitor's bit timing, and
+  counts timer ticks itself meanwhile.  It sends XON when it starts watching
+  and XOFF when it stops (and before output), so a terminal set to XON/XOFF
+  holds typed characters until they can be read, then sends them back to
+  back; the driver reads such a burst without a gap, returning inside each
+  stop bit (the monitor's `GETCH` returns half a bit into the next start
+  bit).  `test/input.py` checks type-ahead, typing at the prompt and pastes.
 * `fssd.a65`: the SD file server.  Directories, 8.3 names (matched without
   regard to case, listed in lower case), up to four files or listings open
   at once.  It handles `FS_OPEN_RD`, `FS_OPEN_WR`, `FS_OPEN_OW`,
@@ -274,11 +323,12 @@ address set in its setup; with GeckOS that range is program RAM or ROM.
   `GETC_EMPTY_HOOK` in `getc`, `GETB`/`PUTB`, `Zeroend` in lib6502's
   zeropage allocator, block reads in `Fread` and the loader, `MON_NOECHO`
   and `MON_SHARED` in `lmon`, `LSH_NOECHO` and `LSH_ROOTCMD` (commands
-  from the root directory) in `lsh`.
+  from the root directory) in `lsh`, `TLOGIN_SHELL` in `tlogin`.
 * Fixes to generic code: lib6502's `Chdir` used a stale Y (so `cd ..` and
   `cd /path` did not work), `lsh`'s `cd`, `set` and `source` skipped the
   first character of their argument, and `Fcmd` did not put the current
-  directory in front of a relative second name for `FS_RENAME`.
+  directory in front of a relative second name for `FS_RENAME`; lib6502's
+  `Exec` (as `tlogin` uses) gave the new program no command line.
 
 == Limitations
 

@@ -1,0 +1,220 @@
+/****************************************************************************
+
+    OS/A65 Version 2.0.0
+    Multitasking Operating System for 6502 Computers
+
+    KIMNET serial device: the network port of the KIM-1 programmable
+    memory card
+
+    This program is free software; you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation; either version 2 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+****************************************************************************/
+
+/*
+ * The KIM-1 programmable memory card (eduardocasino/kim-1-programmable-
+ * memory-card, kim-net branch) can put a byte-wide serial port in the
+ * memory map (KIMNET, at KIM_NET): the card carries SLIP packets to and
+ * from its WiFi network.  This is that port as a GeckOS serial device, for
+ * slipd ("slipd -i a.b.c.d a:ser2").
+ *
+ * No interrupts: on every timer tick, bytes waiting in the port are passed
+ * to the input stream, and bytes in the output stream to the port, up to
+ * NETBURST each way.  Without the card (or with the port off) the status
+ * register reads as anything but the port's, and nothing moves.
+ */
+
+#define	NETBURST	64	/* bytes per tick each way */
+
+          .(
+	  .word devend
+	  jmp prg
+	  .asc "ser", sernr, 0
+-sernr += 1
+
+	.bss
+status    .byt 0	/* DC_SW_RX/DC_SW_TX */
+instr     .byt 0	/* stream we send from */
+outstr    .byt 0	/* stream we receive into */
+pend      .byt 0	/* a received byte not yet passed on */
+pendok    .byt 0	/* 1: pend holds one */
+cnt       .byt 0
+	.text
+
+prg       cmp #DC_RES
+          beq devini
+          cmp #DC_IRQ
+          beq noirq
+          cmp #DC_TIMER
+          beq devtimer
+          jmp others
+
+noirq	  lda #E_NOIRQ
+	  clc
+	  rts
+
+devini    lda #0
+          sta status
+          sta instr
+          sta outstr
+	  sta pendok
+	  clc
+	  rts
+
+/*****************************************************************/
+/* timer tick: move bytes both ways                              */
+
+devtimer  .(
+	  ; is the port there?  Its signature, and the status saying so
+	  ; (erased flash or an empty bus would read $FF)
+	  ldx #3
+sig	  lda KIM_NET+KN_SIG,x
+	  cmp signature,x
+	  bne done
+	  dex
+	  bpl sig
+	  lda KIM_NET+KN_STATUS
+	  and #KN_ST_ACTIVE
+	  beq done
+	  jsr rxpass
+	  jsr txpass
+done	  lda #E_NOIRQ
+	  clc
+	  rts
+signature .asc "KNET"
+	  .)
+
+	  ; port -> input stream (if the receiver is on)
+rxpass	  .(
+	  bit status
+	  bpl rxdone
+	  lda #NETBURST
+	  sta cnt
+loop	  lda pendok
+	  beq next
+	  lda pend
+	  ldx outstr
+	  jsr PUTC
+	  bcs rxdone		; stream full: try again next tick
+	  lda #0
+	  sta pendok
+	  dec cnt
+	  beq rxdone
+next	  lda KIM_NET+KN_STATUS
+	  bpl rxdone		; nothing waiting
+	  lda KIM_NET+KN_RX
+	  sta pend
+	  lda #1
+	  sta pendok
+	  bne loop
+rxdone	  rts
+	  .)
+
+	  ; output stream -> port (if the transmitter is on)
+txpass	  .(
+	  bit status
+	  bvc txdone
+	  lda #NETBURST
+	  sta cnt
+loop	  bit KIM_NET+KN_STATUS
+	  bvc txdone		; no room: next tick
+	  ldx instr
+	  jsr GETC
+	  bcs txend
+	  sta KIM_NET+KN_TX
+	  dec cnt
+	  bne loop
+	  rts
+txend	  cmp #E_EOF
+	  bne txdone
+	  jsr txoff
+txdone	  rts
+	  .)
+
+/*****************************************************************/
+/* stream and control commands (as in the other serial drivers)  */
+
+others    cmp #DC_GS
+          bne o1
+          lda status
+          and #DC_SW_TX
+          bne devonx
+          tya
+          sta instr
+          jmp ok
+devonx    jmp devon
+o1        cmp #DC_PS
+          bne o2
+          lda status
+          and #DC_SW_RX
+          bne devonx
+          tya
+          sta outstr
+okx       jmp ok
+o2        cmp #DC_RX_ON
+          bne o3
+          lda #0
+          sta pendok
+          lda #DC_SW_RX
+          bne o2a
+o3        cmp #DC_TX_ON
+          bne o4
+          lda #DC_SW_TX
+o2a       ora status
+          sta status
+          bne okx
+o4        cmp #DC_RX_OFF
+          bne o5
+rxoff     lda status
+          and #DC_SW_RX
+          beq devoffx
+          ldx outstr
+          lda #SC_EOF
+          jsr STRCMD
+          lda status
+          and #255-DC_SW_RX
+          sta status
+	  jmp ok
+devoffx   jmp devoff
+o5        cmp #DC_TX_OFF
+          bne o6
+txoff     lda status
+          and #DC_SW_TX
+          beq devoffx
+          ldx instr
+          lda #SC_NUL
+          jsr STRCMD
+          lda status
+          and #255-DC_SW_TX
+          sta status
+          jmp ok
+o6        cmp #DC_HS
+          beq ok		; no handshake lines
+	  cmp #DC_SPD
+	  beq ok		; no line speed
+          cmp #DC_ST
+          beq ok
+          cmp #DC_EXIT
+          bne onotimp
+          jsr rxoff
+          jsr txoff
+          jmp ok
+
+ok        lda #E_OK
+          .byt $2c
+devon     lda #E_DON
+          .byt $2c
+devoff    lda #E_DOFF
+          .byt $2c
+onotimp   lda #E_NOTIMP
+          cmp #1
+          rts
+
+devend    .)

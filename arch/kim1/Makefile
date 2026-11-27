@@ -8,7 +8,8 @@
 # block (sd/kimsd.s, the sdcard6502 driver) is assembled with ca65 for
 # $DC00 and appended, so the image is GeckOS padded to $DC00 + SD block.
 # All of it must end below $FC00: on a KIM-1, $FC00-$FFFF is the monitor
-# ROM again (K7), for the 6502 vectors.
+# ROM again (K7), for the 6502 vectors; and below $FBF0, where the memory
+# card can put its network port (KIMNET).
 
 TRG=rom.bin
 
@@ -29,7 +30,7 @@ ${TRG}: geckos.bin sd/kimsd.bin
 		{ echo "GeckOS part overlaps the SD block at \$$DC00"; exit 1; }
 	python3 -c "import sys; g=open('geckos.bin','rb').read(); s=open('sd/kimsd.bin','rb').read(); \
 		open('${TRG}','wb').write(g + b'\xff' * (${SDBASE} - ${ROMBASE} - len(g)) + s)"
-	@echo "ROM image: $$(wc -c < ${TRG}) bytes of 23552, up to \$$FBFF (GeckOS $$(wc -c < geckos.bin), SD $$(wc -c < sd/kimsd.bin))"
+	@echo "ROM image: $$(wc -c < ${TRG}) bytes of 23536, up to \$$FBEF (GeckOS $$(wc -c < geckos.bin), SD $$(wc -c < sd/kimsd.bin))"
 
 geckos.bin: rom.a65 kim1def.i65 config.i65 fssd.a65 kernel/*.a65 devices/*.a65 \
 		../../kernel/*.a65 ../../lib6502/*.a65 ../../apps/lmon/*.a65 ../../sysapps/fs/*.a65
@@ -61,7 +62,9 @@ clean:
 # monitor, the terminal echoes what is typed.  lsh runs commands from the
 # root directory wherever the current directory is (LSH_ROOTCMD).
 CARDAPPS=card/lsh card/ls card/rm card/mv card/cat card/more card/wc card/hexdump \
-	card/ps card/kill card/lsmem card/lmon card/mkdir card/rmdir
+	card/ps card/kill card/lsmem card/lmon card/mkdir card/rmdir \
+	card/slipd card/slipmind card/slipfsd card/slipwwwd card/sliprshd \
+	card/telnet card/tlogin card/httpd
 
 card: ${CARDAPPS}
 
@@ -74,6 +77,40 @@ card/lmon: ../../apps/lmon/lmon.a65
 	@mkdir -p card
 	cd ../../apps/lmon && xa -I../../include -I../.. -R -LLIB6502 -LOSA2KERNEL \
 		-DMON_NOECHO lmon.a65 -o ../../arch/kim1/card/lmon
+
+# The SLIP TCP/IP daemons (sysapps/slipd), with the options of its Makefile:
+# slipd everything but the FSTCP client, slipmind lib6502 sockets only,
+# slipfsd the FSTCP file server client only, slipwwwd the web server only,
+# sliprshd remote login only.  Loaded from the card when wanted, e.g.
+# "slipd a:ser2 &".  Built with no address of their own (MY_IP 0.0.0.0), so
+# they take the destination of the first packet they receive - the memory
+# card passes on only packets for the KIM-1's address; "-i a.b.c.d" sets it.
+SLIPSRC = $(wildcard ../../sysapps/slipd/*.a65) ../../sysapps/slipd/sltcp.def
+SLIPXA = cd ../../sysapps/slipd && XAINPUT=../../include xa -k -R -LOSA2KERNEL -LLIB6502 \
+	-DRSHNAME='"b:tlogin"' -DMY_IP=0,0,0,0 
+card/slipd: ${SLIPSRC}
+	@mkdir -p card
+	${SLIPXA} main.a65 -o ../../arch/kim1/card/slipd
+card/slipmind: ${SLIPSRC}
+	@mkdir -p card
+	${SLIPXA} -DNO_WWW -DNO_FSTCP -DNO_TEST -DNO_RSH main.a65 -o ../../arch/kim1/card/slipmind
+card/slipfsd: ${SLIPSRC}
+	@mkdir -p card
+	${SLIPXA} -DNO_WWW -DNO_TEST -DNO_RSH -DNO_LIBIP main.a65 -o ../../arch/kim1/card/slipfsd
+card/slipwwwd: ${SLIPSRC}
+	@mkdir -p card
+	${SLIPXA} -DNO_FSTCP -DNO_TEST -DNO_RSH -DNO_LIBIP main.a65 -o ../../arch/kim1/card/slipwwwd
+card/sliprshd: ${SLIPSRC}
+	@mkdir -p card
+	${SLIPXA} -DNO_WWW -DNO_FSTCP -DNO_TEST -DNO_LIBIP main.a65 -o ../../arch/kim1/card/sliprshd
+
+# Network programs (apps/inet): telnet (client), tlogin (login for telnet
+# sessions into slipd; it runs b:lsh, and slipd runs b:tlogin), httpd (lib6502 web server; upstream says it does
+# not work yet - slipd/slipwwwd have their own).
+card/%: ../../apps/inet/%.a65
+	@mkdir -p card
+	cd ../../apps/inet && xa -k -I../../include -R -LLIB6502 \
+		-DTLOGIN_SHELL='"b:lsh"' $*.a65 -o ../../arch/kim1/card/$*
 
 card/%: ../../sysapps/%.a65
 	@mkdir -p card

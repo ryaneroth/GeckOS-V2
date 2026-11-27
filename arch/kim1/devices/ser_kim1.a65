@@ -37,14 +37,27 @@
  *    interrupts off, passes each character straight to the input
  *    stream, and returns when one has arrived or after WAITTICKS ticks.
  *    Ticks that come due while it waits are counted rather than taken
- *    as interrupts, so nothing interrupts the watching.  Characters
- *    typed while a task is busy computing (not yielding) or while output
- *    is being sent can be lost, and a start bit that arrives while the
- *    CPU is away from the line (kernel, scheduler) is caught late: that
- *    is harmless as long as it is less than half a bit late.
+ *    as interrupts, so nothing interrupts the watching.  A start bit that
+ *    arrives while the CPU is away from the line (kernel, scheduler) is
+ *    caught late: that is harmless as long as it is less than half a bit
+ *    late.
+ *
+ *  - Flow control (XON/XOFF): characters typed while nothing is watching
+ *    the line would be lost, so the terminal is asked to hold them.  When
+ *    kim_rxwait starts watching it sends XON ($11), and keeps watching
+ *    while characters keep coming (a terminal sends what it held back to
+ *    back).  When it stops watching, and before output is sent (we cannot
+ *    receive while sending), it sends XOFF ($13), then watches a few
+ *    milliseconds more for characters already on their way.  Set the
+ *    terminal to XON/XOFF (software) flow control; without it, the two
+ *    characters are harmless and typing is as before.
  */
 
-#define	RXBUFLEN	16	/* power of two */
+#define	RXBUFLEN	32	/* power of two */
+#define	XON		$11
+#define	XOFF		$13
+#define	GAPLOOPS	250	/* ~3 ms of quiet ends a burst of typing (< 256) */
+#define	LAGLOOPS	400	/* ~5 ms watched after XOFF, for stragglers */
 #define	TXBURST		6	/* characters sent per timer tick (~1 ms each at 9600) */
 #define	WAITTICKS	4	/* longest kim_rxwait stays, in timer ticks */
 
@@ -64,6 +77,8 @@ rxr       .byt 0	/* read index (timer handler) */
 tcskip    .byt 0	/* terminal-command parameter bytes still to drop */
 delivered .byt 0	/* rxdeliver: something was passed on */
 txmore    .byt 0	/* txsend stopped with output still waiting */
+flowon    .byt 0	/* 1: XON sent, the terminal may send */
+loops     .word 0	/* countdown for watchfor */
 +kim_lastempty .byt 0	/* stream a task last found empty (GETC_EMPTY_HOOK) */
 	.text
 
@@ -82,6 +97,7 @@ noirq	  lda #E_NOIRQ
 devini    lda #$ff
 	  sta kim_lastempty
 	  lda #0
+	  sta flowon
 	  sta tcskip
           sta status
           sta instr
@@ -120,7 +136,12 @@ txloop	  ldx instr
 	  bne skippar		; parameter byte of a terminal command
 	  cmp #$80
 	  bcs tcmd
-	  jsr KIM_OUTCH		; X preserved, Y used
+	  ldy flowon		; we cannot receive while sending:
+	  beq send		; hold the terminal's characters first
+	  pha
+	  jsr flowoff
+	  pla
+send	  jsr KIM_OUTCH		; X preserved, Y used
 	  dec txcnt
 	  bne txloop
 	  inc txmore		; burst used up: there may be more
@@ -212,7 +233,13 @@ done	  lda delivered
 	  jsr txsend
 	  lda txmore
 	  bne done
-	  lda #WAITTICKS
+	  lda flowon		; let the terminal send
+	  bne watch
+	  lda #1
+	  sta flowon
+	  lda #XON
+	  jsr flowchar
+watch	  lda #WAITTICKS
 	  sta waitcnt
 loop	  lda KIM_SAD
 	  bpl got		; PA7 low: start bit
@@ -223,13 +250,14 @@ loop	  lda KIM_SAD
 	  dec waitcnt
 	  bne loop
 	  beq done
-got	  jsr rxchar		; then return at once: the forced tick
-				; below runs the timer handler, which
-				; passes the character on (calling PUTC
-				; from here would use more of the small
-				; kernel stack)
-done	  lda #1		; hand a tick to the kernel right away
-	  sta KIM_TIMER1I
+got	  jsr rxchar		; take characters while they come
+done	  lda flowon		; we stop watching: hold the terminal's
+	  beq held		; characters until we watch again
+	  jsr flowoff
+held	  lda #1		; hand a tick to the kernel right away
+	  sta KIM_TIMER1I		; (the timer handler passes the characters on
+				; - calling PUTC from here would use more of
+				; the small kernel stack)
 nowait	  pla
 	  tay
 	  pla
@@ -245,21 +273,121 @@ waitcnt	  .byt 0
 
 /*****************************************************************/
 /* rxchar: a start bit has just been seen; read the character with */
-/* the monitor's bit timing and add it to rxbuf.                   */
+/* the monitor's bit timing and add it to rxbuf, then the ones that */
+/* follow it (a terminal sends what it held back to back) until     */
+/* GAPLOOPS pass without a start bit, or rxbuf is nearly full.      */
+/* Returns in a stop bit or later.  Interrupts off; uses A, Y;      */
+/* keeps X.  (The monitor's GETCH returns half a bit into the next  */
+/* start bit, and every cycle between seeing a start bit and timing */
+/* from it counts: the samples are only a quarter bit from the      */
+/* edges by the end of the character.)                              */
 
 rxchar	  .(
-	  stx $fd		; GETCH saves X here and restores it
-	  ldx #8
-	  jsr KIM_GETBITS	; finish reading the character into A
-	  ldx rxw
+	  stx $fd
+again	  ldx #8
+	  jsr KIM_DELAY		; to the middle of bit 0, as GETCH does
+	  jsr KIM_DEHALF
+	  jmp sample
+next	  jsr KIM_DELAY		; (the same timing as GETCH's loop)
+sample	  lda KIM_SAD
+	  and #$80
+	  lsr $fe
+	  ora $fe
+	  sta $fe
+	  dex
+	  bne next
+	  ldx rxw		; bit 7 is still on the line: store the
+	  lda $fe		; character meanwhile
+	  and #$7f
 	  sta rxbuf,x
 	  inx
 	  txa
 	  and #RXBUFLEN-1
 	  cmp rxr
-	  beq full		; buffer full: drop the character
+	  beq room		; buffer full: drop the character
 	  sta rxw
-full	  rts
+room	  lda rxr		; free places: rxr - rxw - 1
+	  clc
+	  sbc rxw
+	  and #RXBUFLEN-1
+	  cmp #4		; C=1: room for a few more
+	  ldx #0		; wait for the stop bit (line high)
+high	  lda KIM_SAD
+	  bmi stop
+	  dex
+	  bne high
+stop	  bcc none		; nearly full: stop taking characters
+	  ldx #GAPLOOPS		; watch for the next start bit
+watch	  lda KIM_SAD
+	  bpl again		; the next character
+	  dex
+	  bne watch
+none	  ldx $fd
+	  rts
+	  .)
+
+/*****************************************************************/
+/* flowoff: send XOFF, then take any characters the terminal had   */
+/* already started sending.  Interrupts must be off.  Uses A, X, Y.  */
+
+flowoff	  .(
+	  lda #XOFF
+	  jsr flowchar
+	  lda #0
+	  sta flowon
+	  lda #<LAGLOOPS
+	  ldx #>LAGLOOPS
+	  jsr watchfor
+	  bcc done
+	  jsr rxchar
+done	  rts
+	  .)
+
+/* flowchar: send A as the monitor's OUTCH does, but return as soon as */
+/* its stop bit starts: the terminal may answer XON straight away.     */
+/* Uses A, Y; keeps X.                                                */
+
+flowchar  .(
+	  sta $fe
+	  stx $fd
+	  jsr KIM_DELAY
+	  lda KIM_SBD		; start bit
+	  and #$fe
+	  sta KIM_SBD
+	  jsr KIM_DELAY
+	  ldx #8
+next	  lda KIM_SBD		; data bits
+	  and #$fe
+	  lsr $fe
+	  adc #0
+	  sta KIM_SBD
+	  jsr KIM_DELAY
+	  dex
+	  bne next
+	  lda KIM_SBD		; stop bit
+	  ora #1
+	  sta KIM_SBD
+	  ldx $fd
+	  rts
+	  .)
+
+/* watchfor: watch the line for a start bit for A/X (low/high) loops */
+/* of 15 cycles; C=1 if one came, C=0 if not.                        */
+
+watchfor  .(
+	  sta loops
+	  stx loops+1
+	  inc loops+1
+l	  lda KIM_SAD
+	  bpl got
+	  dec loops
+	  bne l
+	  dec loops+1
+	  bne l
+	  clc
+	  rts
+got	  sec
+	  rts
 	  .)
 
 /*****************************************************************/

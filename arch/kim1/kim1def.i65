@@ -34,7 +34,8 @@
  *   $2000-$20FF   fssd stream buffers (KIM_FSSDBUF)
  *   $2100-$9FFF   allocatable program memory
  *   $A000-$DBFF   GeckOS ROM
- *   $DC00-$FBFF   SD block ROM (jump table at $DC00)
+ *   $DC00-$FBEF   SD block ROM (jump table at $DC00)
+ *   $FBF0-$FBFF   memory card network port (KIMNET), when there is one
  *   $FC00-$FFFF   the KIM-1 monitor ROM again (K7), for the vectors
  */
 #define	KIM_FSSDBUF	$2000
@@ -82,6 +83,23 @@
 #define	KFAT_FILESIZE	30
 #define	KFAT_ERR_MAX	11		/* error codes 1..11 (vendor/sdcard6502) */
 
+/*
+ * KIMNET: the network port of the KIM-1 programmable memory card (its
+ * kim-net firmware), a 16-byte block at $FBF0 when the memory map turns it
+ * on (memcard/geckos.yaml).  devices/ser_kimnet.a65 is the driver.
+ */
+#define	KIM_NET		$fbf0
+#define	KN_STATUS	0		/* KN_ST_* */
+#define	KN_RX		1		/* received byte, while KN_ST_RXREADY */
+#define	KN_TX		2		/* byte to send, while KN_ST_TXROOM */
+#define	KN_IP		4		/* the KIM-1's IP address (4 bytes) */
+#define	KN_MASK		8		/* netmask (4 bytes) */
+#define	KN_SIG		12		/* "KNET" */
+#define	KN_ST_RXREADY	$80
+#define	KN_ST_TXROOM	$40
+#define	KN_ST_LINK	$20
+#define	KN_ST_ACTIVE	$01
+
 /* 6530-003 at $1700: user I/O and the interval timer used for preemption */
 #define	KIM_PAD		$1700
 #define	KIM_PADD	$1701
@@ -96,13 +114,13 @@
 
 /* 6530-002 at $1740: TTY serial (PA7 in, PB0 out), used by the monitor */
 #define	KIM_SAD		$1740
+#define	KIM_SBD		$1742
 
 /* monitor vectors and routines */
 #define	KIM_NMIV	$17fa
 #define	KIM_IRQV	$17fe
 #define	KIM_OUTCH	$1ea0		/* send A on the TTY, X preserved */
-#define	KIM_GETBITS	$1e67		/* GETCH after its start-bit wait:
-					   needs X=8 and X saved in $FD;
-					   returns the character in A */
+#define	KIM_DELAY	$1ed4		/* wait one bit time (uses A, Y) */
+#define	KIM_DEHALF	$1eeb		/* wait half a bit time (uses A, Y) */
 
 #endif

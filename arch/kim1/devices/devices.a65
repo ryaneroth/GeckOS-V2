@@ -61,6 +61,7 @@ devstart
 
 -sernr = "1"
 #include  "devices/ser_kim1.a65"	; device 0: KIM-1 TTY serial console
+#include  "devices/ser_kimnet.a65"	; ser2: the memory card's network port
 
 #include  "devices/nulldev.a65"	; null device
 #include  "devices/spooler.a65"	; spooler device

@@ -18,6 +18,7 @@ emu = KIM1Emulator(rom_002=(WORKSPACE / "kim1emu/6530-002.bin").read_bytes(),
 emu.io_bridge_mode = "none"
 io = emu.bus.io
 io.serial_rx_baud = 9600
+io.serial_xonxoff = True              # the terminal honours XON/XOFF
 io.set_timer_irq("irq")
 io.riot_002.input_a &= 0xFE
 emu.set_sd_interface("sdcard6502")

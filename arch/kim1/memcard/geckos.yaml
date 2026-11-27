@@ -34,6 +34,16 @@ type: rom
 file: "rom.bin"
 fill: 0xff
 ---
+# KIMNET network port (the card's kim-net firmware; harmless without it):
+# STATUS, RX, TX, unused, the KIM-1's IP address (0.0.0.0: the card learns
+# it from the first packet the KIM-1 sends; set it so the KIM-1 can be
+# reached before that; here 192.168.0.2), the netmask (0.0.0.0:
+# 255.255.255.0), "KNET".
+start: 0xfbf0
+enabled: true
+type: ram
+data: '\x00\x00\x00\x00\xc0\xa8\x00\x02\x00\x00\x00\x00KNET'
+---
 # The 6502 vectors, as the KIM-1 monitor has them: NMI $1C1C,
 # RESET $1C22, IRQ $1C1F (the card does not handle the KIM-1's K7 line)
 start: 0xfffa
