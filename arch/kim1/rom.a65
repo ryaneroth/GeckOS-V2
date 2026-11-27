@@ -127,21 +127,6 @@ ROMSTART=*
 #echo after FSSD
 #print *
 
-/************* lmon - monitor/shell on the console, from ROM */
-
-#define	MON_SHEXE PK_PRG	/* in ROM, but not started at boot: lsh
-				   (below) is the console shell */
-#define	MON_SHDEV 0		/* stdin/stdout: device 0 = serial console */
-#define	MON_SHARED $60		/* ROM pages $A000-$FFFF */
-#define	MON_NOECHO		/* the terminal echoes typed characters,
-				   as it must for the KIM-1 monitor */
-	.(
-#include  "apps/lmon/lmon.a65"
-	.)
-
-#echo after LMON
-#print *
-
 /************* boot lsh from the SD card			*/
 
 	/* autostart of lib6502 program 'lsh' from drive b: (fssd) */

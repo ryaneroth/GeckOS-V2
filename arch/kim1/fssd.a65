@@ -20,7 +20,7 @@
 /*
  * Serves the root directory of a FAT32 SD card (sdcard6502 interface on
  * the $1700 6530's port A) as one GeckOS drive.  The FAT32 work is done
- * by the SD block in ROM at $F000 (sd/kimsd.s), called through its jump
+ * by the SD block in ROM at $E000 (sd/kimsd.s), called through its jump
  * table (KIMSD_* in kim1def.i65).
  *
  * Supported: FS_OPEN_RD, FS_OPEN_DR, FS_OPEN_WR, FS_OPEN_OW, FS_DELETE.
@@ -35,7 +35,7 @@
 #define	MODE_DIR	2
 #define	MODE_WRITE	3
 
-#define	BURST		64	/* bytes moved per scheduling round */
+#define	RBUFLEN		64	/* read buffer: the size of a stream */
 
           .(
 start     .word ende		; pointer to end of file in ROM
@@ -53,8 +53,12 @@ client    .byt 0
 cardok    .byt 0		; 1 if the card mounted
 mode      .byt 0
 str       .byt 0		; stream of the open file
-havep     .byt 0		; a read byte is waiting to be put
-pend      .byt 0
+rbuf      .dsb RBUFLEN		; bytes read, waiting to go to the stream
+rlen      .byt 0
+rpos      .byt 0
+reof      .byt 0		; the file or listing has no more bytes
+rblk      .dsb 3		; PUTB parameters
+wblk      .dsb 3		; GETB parameters
 cnt       .byt 0
 name83    .dsb 11		; FAT 8.3 name, space padded
 ent       .dsb 32		; FAT directory entry
@@ -202,7 +206,9 @@ del	  ldy #FS_CMD_NAME
 
 opened	  sta mode
 	  lda #0
-	  sta havep
+	  sta rlen
+	  sta rpos
+	  sta reof
 	  lda PCBUF+FS_OPEN_STR
 	  sta str
 	  lda #E_OK
@@ -297,23 +303,64 @@ nmbad	  sec
 /* reading a file or directory: move bytes to the stream          */
 
 doread    .(
-	  lda #BURST
-	  sta cnt
-loop	  lda havep
-	  bne put
-	  jsr getbyte
-	  bcs eof
-	  sta pend
-	  lda #1
-	  sta havep
-put	  lda pend
-	  ldx str
-	  jsr PUTC
-	  bcs full
+	  lda rpos
+	  cmp rlen
+	  bcc put		; bytes still waiting
+	  lda reof
+	  bne eof
+	  ; refill the buffer from the file or listing
 	  lda #0
-	  sta havep
-	  dec cnt
-	  bne loop
+	  sta rpos
+	  sta rlen
+	  lda mode
+	  cmp #MODE_READ
+	  bne fill
+	  ; a file: one block read from the SD sector buffer
+	  lda #<rbuf
+	  sta rblk
+	  lda #>rbuf
+	  sta rblk+1
+	  lda #RBUFLEN
+	  sta rblk+2
+	  lda #<rblk
+	  ldx #>rblk
+	  jsr KIMSD_READ
+	  bcs fend
+	  sta rlen
+	  jmp put
+fill	  jsr getbyte		; listing: a byte at a time (uses X and Y)
+	  bcs fend
+	  ldy rlen
+	  sta rbuf,y
+	  iny
+	  sty rlen
+	  cpy #RBUFLEN
+	  bcc fill
+	  bcs put
+fend	  lda #1
+	  sta reof
+	  lda rlen
+	  beq eof
+	  ; hand the waiting bytes to the stream in one kernel call
+put	  lda rpos
+	  clc
+	  adc #<rbuf
+	  sta rblk
+	  lda #>rbuf
+	  adc #0
+	  sta rblk+1
+	  lda rlen
+	  sec
+	  sbc rpos
+	  sta rblk+2
+	  ldx str
+	  lda #<rblk
+	  ldy #>rblk
+	  jsr PUTB
+	  bcs full
+	  clc
+	  adc rpos
+	  sta rpos
 	  rts
 full	  cmp #E_NUL
 	  beq gone		; reader has gone away
@@ -430,16 +477,50 @@ dlw	  rts
 /* writing a file: move bytes from the stream to the card         */
 
 dowrite   .(
-	  lda #BURST
-	  sta cnt
-loop	  ldx str
-	  jsr GETC
+	  ; take what the stream holds, straight into the sector buffer at
+	  ; wcnt: at most the room left (512 - wcnt, capped at 255)
+	  lda #<KIM_SDBUF
+	  clc
+	  adc wcnt
+	  sta wblk
+	  lda #>KIM_SDBUF
+	  adc wcnt+1
+	  sta wblk+1
+	  lda wcnt+1
+	  bne half2
+	  lda #255		; first half: plenty of room
+	  .byt $2c
+half2	  lda #0
+	  sec
+	  sbc wcnt		; second half: 256 - wcnt (0 = 256)
+	  sta wblk+2
+	  ldx str
+	  lda #<wblk
+	  ldy #>wblk
+	  jsr GETB
 	  bcs nodata
-	  jsr wbyte
+	  sta cnt
+	  clc			; wsize += count
+	  adc wsize
+	  sta wsize
+	  bcc s1
+	  inc wsize+1
+	  bne s1
+	  inc wsize+2
+	  bne s1
+	  inc wsize+3
+s1	  lda cnt		; wcnt += count
+	  clc
+	  adc wcnt
+	  sta wcnt
+	  bcc s2
+	  inc wcnt+1
+s2	  lda wcnt+1
+	  cmp #2
+	  bcc done
+	  jsr flush		; 512 bytes: write the sector
 	  bcs fail
-	  dec cnt
-	  bne loop
-	  rts
+done	  rts
 nodata	  cmp #E_EOF
 	  beq finish
 	  rts			; nothing yet: carry on next round
@@ -456,31 +537,6 @@ fail	  ldx str
 	  jsr STRCMD
 	  lda #MODE_IDLE
 	  sta mode
-	  rts
-	  .)
-
-	  ; add A to the sector buffer; write it when full.  C=1 on error
-wbyte	  .(
-	  ldx wcnt
-	  ldy wcnt+1
-	  bne hi
-	  sta KIM_SDBUF,x
-	  jmp count
-hi	  sta KIM_SDBUF+256,x
-count	  inc wsize
-	  bne c1
-	  inc wsize+1
-	  bne c1
-	  inc wsize+2
-	  bne c1
-	  inc wsize+3
-c1	  inc wcnt
-	  bne c2
-	  inc wcnt+1
-	  lda wcnt+1
-	  cmp #2
-	  bcs flush		; 512 bytes: write the sector
-c2	  clc
 	  rts
 	  .)
 

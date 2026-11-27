@@ -40,6 +40,13 @@
 f1	.word 0
 f2	.word 0
 
+#ifdef GETB
+	.bss
+fblk	.dsb 3		/* Fread: GETB parameter block (under fllock) */
+fcnt	.byt 0
+	.zero
+#endif
+
 d	=f2
 
 	.text
@@ -790,8 +797,33 @@ rl
 	jsr fllock
 	jsr putf1
 next
+#ifdef GETB
+	; copy what the stream holds in one kernel call: up to f2 bytes
+	; (at most 255) to f1
+	lda f1
+	sta fblk
+	lda f1+1
+	sta fblk+1
+	lda f2+1
+	bne big
+	lda f2
+	.byt $2c
+big	lda #255
+	sta fblk+2
+	tya
+	pha
+	lda #<fblk
+	ldy #>fblk
+	jsr GETB
+	sta fcnt
+	pla
+	tay
+	lda fcnt
+	bcc okb
+#else
 	jsr GETC
 	bcc ok
+#endif
 	pha
 	jsr getf1
 	jsr flunlock
@@ -805,6 +837,20 @@ next
 	bcc ret
 	jsr YIELD
 	jmp rl
+#ifdef GETB
+okb	clc			; f1 += count, f2 -= count
+	adc f1
+	sta f1
+	bcc o1
+	inc f1+1
+o1	lda f2
+	sec
+	sbc fcnt
+	sta f2
+	bcs o2
+	dec f2+1
+o2
+#else
 ok
 	ldy #0
 	sta (f1),y
@@ -815,6 +861,7 @@ o1	lda f2
 	bne o2
 	dec f2+1
 o2	dec f2
+#endif
 	lda f2
 	ora f2+1
 	bne next

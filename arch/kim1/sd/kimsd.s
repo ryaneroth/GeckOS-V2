@@ -1,6 +1,6 @@
 ; SD card / FAT32 access for GeckOS on the KIM-1.
 ;
-; Assembled with ca65 into a fixed block at $F000 in the GeckOS ROM, so
+; Assembled with ca65 into a fixed block at $E000 in the GeckOS ROM, so
 ; GeckOS (assembled with xa) can call it through the jump table below.
 ; Wraps the sdcard6502 driver (vendor/sdcard6502); the routines are the
 ; ones used and tested by the NetHack port.
@@ -24,16 +24,17 @@ zp_fat32_variables = $B6
 fat32_workspace = $1200
 
 .segment "JUMPS"
-        jmp     _nh_sd_init             ; $F000 init card, mount FAT32
-        jmp     _nh_sd_open_file        ; $F003 open 8.3 name (11 bytes)
-        jmp     _nh_sd_read_byte        ; $F006 A=byte X=0, or X=$FF at end
-        jmp     _nh_sd_file_size        ; $F009 copy 4-byte size to (A/X)
-        jmp     _nh_sd_create_file      ; $F00C create/replace file
-        jmp     _nh_sd_write_sector     ; $F00F write 512 bytes from (A/X)
-        jmp     _nh_sd_finish_write     ; $F012 set length from 4 bytes at (A/X)
-        jmp     _nh_sd_delete_file      ; $F015 delete 8.3 name
-        jmp     kimsd_dir_open          ; $F018 start listing the root dir
-        jmp     kimsd_dir_next          ; $F01B copy next 32-byte entry to (A/X)
+        jmp     _nh_sd_init             ; $E000 init card, mount FAT32
+        jmp     _nh_sd_open_file        ; $E003 open 8.3 name (11 bytes)
+        jmp     _nh_sd_read_byte        ; $E006 A=byte X=0, or X=$FF at end
+        jmp     _nh_sd_file_size        ; $E009 copy 4-byte size to (A/X)
+        jmp     _nh_sd_create_file      ; $E00C create/replace file
+        jmp     _nh_sd_write_sector     ; $E00F write 512 bytes from (A/X)
+        jmp     _nh_sd_finish_write     ; $E012 set length from 4 bytes at (A/X)
+        jmp     _nh_sd_delete_file      ; $E015 delete 8.3 name
+        jmp     kimsd_dir_open          ; $E018 start listing the root dir
+        jmp     kimsd_dir_next          ; $E01B copy next 32-byte entry to (A/X)
+        jmp     kimsd_read              ; $E01E read a block of the open file
 
 .segment "CODE"
 
@@ -369,6 +370,104 @@ sd_bump_generation:
 .include "vendor/sdcard6502/src/libsd.s"
 .include "vendor/sdcard6502/src/libfat32.s"
 
+; kimsd_read: read up to N bytes of the open file into memory.  (A/X)
+; points to {buffer address (low, high), N (1-255)}.  Returns A = bytes
+; read (C=0); at the end of the file A=0 and C=1.  Copies straight from
+; the sector buffer, as much as the request, the rest of the sector and
+; the rest of the file allow, and updates the position once per call.
+
+kimsd_read:
+        sta     kimsd_dest
+        stx     kimsd_dest+1
+        ldy     #2
+        lda     (kimsd_dest),y
+        sta     kimsd_n
+        dey
+        lda     (kimsd_dest),y
+        pha
+        dey
+        lda     (kimsd_dest),y
+        sta     kimsd_dest
+        pla
+        sta     kimsd_dest+1
+        ; nothing left in the file?
+        lda     fat32_bytesremaining
+        ora     fat32_bytesremaining+1
+        ora     fat32_bytesremaining+2
+        ora     fat32_bytesremaining+3
+        beq     @eof
+        ; need the next sector? (as fat32_file_readbyte)
+        lda     zp_sd_address+1
+        cmp     #>(fat32_readbuffer+$200)
+        bcc     @have
+        lda     #<fat32_readbuffer
+        sta     fat32_address
+        lda     #>fat32_readbuffer
+        sta     fat32_address+1
+        jsr     fat32_readnextsector
+        bcs     @eof
+@have:
+        ; N = min(N, bytes left in this sector)
+        sec
+        lda     #<(fat32_readbuffer+$200)
+        sbc     zp_sd_address
+        sta     kimsd_t
+        lda     #>(fat32_readbuffer+$200)
+        sbc     zp_sd_address+1
+        bne     @n1                     ; 256 or more left
+        lda     kimsd_t
+        cmp     kimsd_n
+        bcs     @n1
+        sta     kimsd_n
+@n1:
+        ; N = min(N, bytes left in the file)
+        lda     fat32_bytesremaining+3
+        ora     fat32_bytesremaining+2
+        ora     fat32_bytesremaining+1
+        bne     @n2
+        lda     fat32_bytesremaining
+        cmp     kimsd_n
+        bcs     @n2
+        sta     kimsd_n
+@n2:
+        ldy     #0
+@copy:
+        lda     (zp_sd_address),y
+        sta     (kimsd_dest),y
+        iny
+        cpy     kimsd_n
+        bne     @copy
+        ; advance the sector pointer and the bytes-remaining count
+        tya
+        clc
+        adc     zp_sd_address
+        sta     zp_sd_address
+        bcc     :+
+        inc     zp_sd_address+1
+:
+        sec
+        lda     fat32_bytesremaining
+        sbc     kimsd_n
+        sta     fat32_bytesremaining
+        lda     fat32_bytesremaining+1
+        sbc     #0
+        sta     fat32_bytesremaining+1
+        lda     fat32_bytesremaining+2
+        sbc     #0
+        sta     fat32_bytesremaining+2
+        lda     fat32_bytesremaining+3
+        sbc     #0
+        sta     fat32_bytesremaining+3
+        lda     kimsd_n
+        ldx     #0
+        clc
+        rts
+@eof:
+        lda     #0
+        ldx     #0
+        sec
+        rts
+
 ; Directory listing.  kimsd_dir_open starts at the root directory;
 ; kimsd_dir_next copies the next file entry (32 bytes, FAT layout) to
 ; the buffer at (A/X), skipping deleted and long-name entries, and
@@ -415,6 +514,10 @@ sd_new_cluster:
 sd_filename:
         .res    11
 sd_initialized:
+        .res    1
+kimsd_n:
+        .res    1
+kimsd_t:
         .res    1
 
 .segment "ZEROPAGE"

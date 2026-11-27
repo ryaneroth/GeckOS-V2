@@ -31,6 +31,8 @@
 &&ungetc	=notimp
 &&getstr	=notimp
 &&frestr	=notimp
+&&getb		=notimp
+&&putb		=notimp
 
 #else	/* NO_STREAMS */
 
@@ -72,6 +74,8 @@ BZEI	.word 0
 #endif
 SYR     .byt 0
 SAC     .byt 0
+BCNT    .byt 0		/* GETB/PUTB: bytes asked for (0 = 256) */
+BDONE   .byt 0		/* GETB/PUTB: bytes copied so far */
 	.data
 STRM    .dsb S_SLEN
 	
@@ -259,6 +263,114 @@ full      lda #E_SFULL
 
 #endif
 
+/*
+ * GETB / PUTB: block versions of GETC / PUTC, so that moving data
+ * between a stream and memory costs one kernel call per block instead of
+ * one per byte.
+ *
+ * Input:  X = stream, A/Y = address of a 3-byte block: buffer address
+ *         (low, high) and maximum count (1-255, 0 = 256).
+ * GETB copies as many bytes as the stream holds (up to the count) into
+ * the buffer; PUTB copies as many as fit from the buffer into the stream.
+ * Output: C=0, A = number of bytes copied (at least 1); or C=1 and A =
+ *         the error GETC / PUTC would give (E_SEMPTY, E_EOF, E_SFULL,
+ *         E_NUL, E_NOSTR).  Y is preserved.
+ */
+blkpar    .(		/* A/SYR = block address -> BZEI = buffer, BCNT */
+          sta BZEI
+          lda SYR
+          sta BZEI+1
+          ldy #2
+          lda (BZEI),y
+          sta BCNT
+          dey
+          lda (BZEI),y
+          pha
+          dey
+          lda (BZEI),y
+          sta BZEI
+          pla
+          sta BZEI+1
+          lda #0
+          sta BDONE
+          rts
+          .)
+
+&&getb    .(
+          jsr memsys
+          php
+          sei
+          sty SYR
+          jsr blkpar
+          jsr setstdstr
+          bcs gnostr
+loop      lda STRM+S_IO,x
+          cmp STRM+S_II,x
+          beq gempty
+          tay
+          lda (SZEI),y
+          pha
+          iny
+          tya
+          and #S_AMASK
+          sta STRM+S_IO,x
+          pla
+          ldy BDONE
+          sta (BZEI),y
+          iny
+          sty BDONE
+          cpy BCNT
+          bne loop
+gok       lda BDONE
+          ldy SYR
+          plp
+          clc
+          jmp memtask
+gempty    lda BDONE
+          bne gok
+          jmp empty		; nothing there: E_EOF or E_SEMPTY, as GETC
+gnostr    jmp putnostr
+          .)
+
+&&putb    .(
+          jsr memsys
+          php
+          sei
+          sty SYR
+          jsr blkpar
+          jsr setstdstr
+          bcs gnostr
+          lda STRM+S_CNTR,x
+          beq gnul
+loop      ldy BDONE
+          lda (BZEI),y
+          sta SAC
+          lda STRM+S_II,x
+          tay
+          lda SAC
+          sta (SZEI),y
+          iny
+          tya
+          and #S_AMASK
+          cmp STRM+S_IO,x
+          beq pfull		; byte stored but not committed, as PUTC
+          sta STRM+S_II,x
+          inc BDONE
+          lda BDONE
+          cmp BCNT
+          bne loop
+pok       lda BDONE
+          ldy SYR
+          plp
+          clc
+          jmp memtask
+pfull     lda BDONE
+          bne pok
+          jmp full		; nothing fitted: E_SFULL, as PUTC
+gnul      jmp snul
+gnostr    jmp putnostr
+          .)
+
           .)
 
           .(
@@ -281,8 +393,9 @@ full      lda #E_SFULL
 	  ; -------------
 a0        sta SAC
           jsr setstdstr
-          bcs putnostr
-          ldy SYR
+          bcc a0ok
+          jmp putnostr		; (out of branch range since GETB/PUTB)
+a0ok      ldy SYR
           lda SAC
 
 	  ; -------------

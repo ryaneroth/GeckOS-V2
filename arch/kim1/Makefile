@@ -6,7 +6,7 @@
 # the ROM: the kernel and ROM programs do not rely on initialised data (the
 # build checks that the data segment is all zero).  The SD card / FAT32
 # block (sd/kimsd.s, the sdcard6502 driver) is assembled with ca65 for
-# $F000 and appended, so the image is GeckOS padded to $F000 + SD block.
+# $E000 and appended, so the image is GeckOS padded to $E000 + SD block.
 
 TRG=rom.bin
 
@@ -18,13 +18,13 @@ RELOC=reloc65
 ROMBASE=40960		# $A000
 DATABASE=1536		# $0600 (see kim1def.i65 for the memory map)
 ZEROBASE=8
-SDBASE=61440		# $F000
+SDBASE=57344		# $E000
 
 all: ${TRG}
 
 ${TRG}: geckos.bin sd/kimsd.bin
 	@test $$(wc -c < geckos.bin) -le $$((${SDBASE} - ${ROMBASE})) || \
-		{ echo "GeckOS part overlaps the SD block at \$$F000"; exit 1; }
+		{ echo "GeckOS part overlaps the SD block at \$$E000"; exit 1; }
 	python3 -c "import sys; g=open('geckos.bin','rb').read(); s=open('sd/kimsd.bin','rb').read(); \
 		open('${TRG}','wb').write(g + b'\xff' * (${SDBASE} - ${ROMBASE} - len(g)) + s)"
 	@echo "ROM image: $$(wc -c < ${TRG}) bytes of 24576 (GeckOS $$(wc -c < geckos.bin), SD $$(wc -c < sd/kimsd.bin))"

@@ -80,6 +80,9 @@
 
 #define		JOBCMD	  OSA2KERNEL+$6c
 
+#define		GETB	  OSA2KERNEL+$6f	/* block GETC */
+#define		PUTB	  OSA2KERNEL+$72	/* block PUTC */
+
 #endif
 
 #ifdef    SYSTEM
@@ -141,6 +144,9 @@ jmp setinfo
 jmp locksem
 
 jmp jobcmd
+
+jmp getb
+jmp putb
 
 #endif
 

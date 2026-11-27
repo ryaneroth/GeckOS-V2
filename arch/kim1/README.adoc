@@ -31,8 +31,8 @@ make card.img                    # card.img: a card image for the emulator
 ----
 
 `rom.bin` is the GeckOS part (code at `$A000`, linked with `xa` and
-`reloc65`) padded to `$F000`, followed by the SD block (`sd/kimsd.s`, the
-sdcard6502 driver assembled with `ca65`, jump table at `$F000`).
+`reloc65`) padded to `$E000`, followed by the SD block (`sd/kimsd.s`, the
+sdcard6502 driver assembled with `ca65`, jump table at `$E000`).
 
 == Running
 
@@ -49,14 +49,16 @@ python3 -m kim1emu.cli --map-bin geckos/arch/kim1/rom.bin@0xA000 \
 ----
 
 Type `A000`, a space, wait for `A000 4C`, then `G`.  Loading `lsh` from the
-card takes about ten seconds; the `#` prompt appears when it is ready.
-`test/boot.py` boots the same way and types a given command line, for
-testing.
+card takes about five seconds; the `#` prompt appears when it is ready.
+`test/boot.py` boots the same way and types a given command line, and
+`test/session.py CARD.img COMMAND...` runs commands one after another and
+times them, for testing.
 
 In `lsh`: `ls`, `cat FILE`, `more FILE`, `rm FILE`, `mv OLD NEW`, `wc`,
 `hexdump`, redirection (`echo hi > note.txt`), and the built-in commands
 (`help`, `uname`, `echo`, `cd`, `pwd`).  Wait for the prompt before typing
-the next command: keys typed while a program loads or prints are lost.
+the next command: keys typed while a program loads or prints, or while
+the card is still being written after a command, are lost.
 
 == Memory map
 
@@ -74,8 +76,8 @@ the next command: keys typed while a program loads or prints are lost.
 | `$1700-$17FF` | 6530 I/O and timers; monitor RAM `$17E7-$17FF`
 | `$2000-$21FF` | `fssd` write buffer
 | `$2200-$9FFF` | program memory (lib6502)
-| `$A000-$EFFF` | GeckOS ROM
-| `$F000-$FFEF` | SD block ROM
+| `$A000-$DFFF` | GeckOS ROM
+| `$E000-$FFEF` | SD block ROM
 |===
 
 == Port details
@@ -94,15 +96,21 @@ the next command: keys typed while a program loads or prints are lost.
 * `sd/kimsd.s`: the SD block.  It sets up port A itself instead of calling
   the driver's `via_init`, which would make PB7 an output and cut off (or
   hold down) the timer interrupt.
-* Generic changes, all behind `#ifdef`: `IDLE_HOOK` in `kyield`,
-  `GETC_EMPTY_HOOK` in `getc`, `Zeroend` in lib6502's zeropage allocator,
-  `MON_NOECHO` and `MON_SHARED` in `lmon`, `LSH_NOECHO` in `lsh`.
-* `lmon` is in the ROM but not started (both shells would read the same
-  console); it is reachable only if `lsh` is not.
+* Block stream calls: the kernel has `GETB` and `PUTB` (appended to the
+  jump table), which copy a block between memory and a stream in one call.
+  `fssd` reads the card with a block read from the SD sector buffer and
+  hands it over with `PUTB`; lib6502's `Fread` and the program loader use
+  `GETB`, the loader through a small buffer for its byte-by-byte header and
+  relocation reads.  Loading `lsh` went from about 12 s to about 5 s; most
+  of what is left is the bit-banged SPI (about 0.14 s per 512-byte sector).
+* Generic changes, all behind `#ifdef` (or new): `IDLE_HOOK` in `kyield`,
+  `GETC_EMPTY_HOOK` in `getc`, `GETB`/`PUTB`, `Zeroend` in lib6502's
+  zeropage allocator, block reads in `Fread` and the loader, `MON_NOECHO`
+  and `MON_SHARED` in `lmon`, `LSH_NOECHO` in `lsh`.
 
 == Limitations
 
-* Loading programs is slow (`lsh` takes about ten seconds): GeckOS streams
-  move one byte per kernel call.
-* Without an SD card there is no shell.
-* The ROM is nearly full (about 150 bytes free).
+* Loading programs takes a few seconds (`lsh` about five, `ls` about two),
+  mostly reading the card over bit-banged SPI.
+* Without an SD card there is no shell (`lmon` is no longer in the ROM).
+* About 4 KB of the ROM is free.

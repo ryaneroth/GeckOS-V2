@@ -63,6 +63,7 @@ rxw       .byt 0	/* write index (kim_rxwait) */
 rxr       .byt 0	/* read index (timer handler) */
 tcskip    .byt 0	/* terminal-command parameter bytes still to drop */
 delivered .byt 0	/* rxdeliver: something was passed on */
+txmore    .byt 0	/* txsend stopped with output still waiting */
 +kim_lastempty .byt 0	/* stream a task last found empty (GETC_EMPTY_HOOK) */
 	.text
 
@@ -93,9 +94,19 @@ devini    lda #$ff
 /*****************************************************************/
 /* timer tick: catch input, deliver it, send pending output      */
 
-devtimer  .(
-	  jsr rxdeliver		; received characters -> input stream
-	  ; output stream -> TTY
+devtimer  jsr rxdeliver		; received characters -> input stream
+	  jsr txsend		; output stream -> TTY
+	  lda #E_NOIRQ
+	  clc
+	  rts
+
+/*****************************************************************/
+/* txsend: send up to TXBURST waiting characters.  Sets txmore if  */
+/* it stopped with more still waiting.                             */
+
+txsend    .(
+	  lda #0
+	  sta txmore
 	  bit status
 	  bvc txdone
 	  lda #TXBURST
@@ -112,7 +123,8 @@ txloop	  ldx instr
 	  jsr KIM_OUTCH		; X preserved, Y used
 	  dec txcnt
 	  bne txloop
-	  beq txdone
+	  inc txmore		; burst used up: there may be more
+	  rts
 skippar	  dec tcskip
 	  jmp txloop
 tcmd	  ldy #2
@@ -129,9 +141,7 @@ setskip	  sty tcskip
 txend	  cmp #E_EOF
 	  bne txdone
 	  jsr txoff
-txdone	  lda #E_NOIRQ
-	  clc
-	  rts
+txdone	  rts
 
 	.bss
 txcnt	  .byt 0
@@ -196,6 +206,12 @@ done	  lda delivered
 	  cpx outstr
 	  bne nowait
 	  sei
+	  ; first send what the task has just printed (its prompt, say), so
+	  ; it shows at once and we are watching by the time the user types;
+	  ; if there is more output than one burst, leave it to the ticks
+	  jsr txsend
+	  lda txmore
+	  bne done
 	  lda #WAITTICKS
 	  sta waitcnt
 loop	  lda KIM_SAD

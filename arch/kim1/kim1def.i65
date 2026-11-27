@@ -33,24 +33,26 @@
  *   $1800-$1FFF   KIM-1 monitor ROM
  *   $2000-$21FF   fssd write buffer
  *   $2200-$9FFF   allocatable program memory
- *   $A000-$EFFF   GeckOS ROM
- *   $F000-$FFEF   SD block ROM (jump table at $F000)
+ *   $A000-$DFFF   GeckOS ROM
+ *   $E000-$FFEF   SD block ROM (jump table at $E000)
  */
 #define	KIM_SDBUF	$2000
 #define	KIM_MEMSTART	$2200
 #define	KIM_MEMEND	$a000
 
 /* SD block jump table (sd/kimsd.s); pointers in A/X, A=0 on success */
-#define	KIMSD_INIT	$f000		/* mount the card */
-#define	KIMSD_OPEN	$f003		/* open 8.3 name */
-#define	KIMSD_READ_BYTE	$f006		/* A=byte, X=0; X=$FF at end */
-#define	KIMSD_SIZE	$f009		/* copy 4-byte size to (A/X) */
-#define	KIMSD_CREATE	$f00c		/* create/replace 8.3 name */
-#define	KIMSD_WRITE	$f00f		/* write 512 bytes from (A/X) */
-#define	KIMSD_FINISH	$f012		/* set length from 4 bytes at (A/X) */
-#define	KIMSD_DELETE	$f015		/* delete 8.3 name */
-#define	KIMSD_DIR_OPEN	$f018		/* start listing the root directory */
-#define	KIMSD_DIR_NEXT	$f01b		/* next 32-byte entry to (A/X), C=1 at end */
+#define	KIMSD_INIT	$e000		/* mount the card */
+#define	KIMSD_OPEN	$e003		/* open 8.3 name */
+#define	KIMSD_READ_BYTE	$e006		/* A=byte, X=0; X=$FF at end */
+#define	KIMSD_SIZE	$e009		/* copy 4-byte size to (A/X) */
+#define	KIMSD_CREATE	$e00c		/* create/replace 8.3 name */
+#define	KIMSD_WRITE	$e00f		/* write 512 bytes from (A/X) */
+#define	KIMSD_FINISH	$e012		/* set length from 4 bytes at (A/X) */
+#define	KIMSD_DELETE	$e015		/* delete 8.3 name */
+#define	KIMSD_DIR_OPEN	$e018		/* start listing the root directory */
+#define	KIMSD_DIR_NEXT	$e01b		/* next 32-byte entry to (A/X), C=1 at end */
+#define	KIMSD_READ	$e01e		/* read up to N bytes: (A/X) = {addr, N};
+					   A = count, C=1 at end of file */
 
 /* 6530-003 at $1700: user I/O and the interval timer used for preemption */
 #define	KIM_PAD		$1700

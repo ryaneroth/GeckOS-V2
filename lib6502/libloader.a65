@@ -39,6 +39,14 @@
 
 #include "file_o65.def"
 
+/* the header and relocation tables are read a byte at a time: with block
+   stream calls, take them from a small buffer (lgetc) */
+#ifdef GETB
+#define	LGETC	lgetc
+#else
+#define	LGETC	fgetc
+#endif
+
 #undef	DEBUG
 #undef	UDEBUG
 #undef	ADEBUG
@@ -86,6 +94,11 @@ reladdr	.word 0,0	; we have two undef'd labels
 
 	lda #LSEM_LOAD
 	jsr llock
+#ifdef GETB
+	lda #0			; empty the read buffer for this load
+	sta lpos
+	sta llen
+#endif
 	
 	jsr l2x
 
@@ -101,11 +114,11 @@ reladdr	.word 0,0	; we have two undef'd labels
 l2x
 	stx file
 	sec
-	jsr fgetc
+	jsr LGETC
 	bcs end
 	sta tmp
 	sec
-	jsr fgetc
+	jsr LGETC
 	bcs end
 	tay
 	lda tmp
@@ -298,14 +311,14 @@ no_zero lda memory
 do_load				; load options (i.e. ignore them now)
 	ldx file
 	sec
-	jsr fgetc
+	jsr LGETC
 	bcs no_file
 	cmp #0
 	beq load_text
 	tay
 	dey
 optl	sec
-	jsr fgetc
+	jsr LGETC
 	bcs no_file
 	dey
 	bne optl
@@ -359,13 +372,13 @@ lda p1+2:jsr ehexout:jsr ecrlfout
 #else
 	ldx file
 	sec
-	jsr fgetc
+	jsr LGETC
 	bcs no_file2
 	cmp #0
 	bne no_file2		; we have some -> not handled
 	ldx file
 	sec
-	jsr fgetc
+	jsr LGETC
 	bcs no_file2
 	cmp #0
 	beq dorel
@@ -413,7 +426,7 @@ pla:tay:jsr ehexout:pla:pha:jsr ehexout:jsr ecrlfout:pla
 trel	.(
 	ldx file
 	sec
-	jsr fgetc
+	jsr LGETC
 no_file1 bcs no_file2
 	cmp #0
 	beq reloc_rts
@@ -434,7 +447,7 @@ t1	clc
 t1a			; p1 is the relocation address
 	ldx file
 	sec
-	jsr fgetc
+	jsr LGETC
 	bcs no_file1
 	tay
 	and #A_MASK
@@ -470,7 +483,7 @@ t3
 	stx p2+1
 	ldx file
 	sec
-	jsr fgetc
+	jsr LGETC
 	clc
 	adc p2		; just get the carry bit
 	ldy #0
@@ -510,11 +523,11 @@ nozero	cmp #SEG_UNDEF
 	bne noundef
 	ldx file
 	sec
-	jsr fgetc
+	jsr LGETC
 	bcs err
 	tay
 	sec
-	jsr fgetc
+	jsr LGETC
 	bcs err
 	cmp #0
 	bne err
@@ -565,13 +578,13 @@ lbuf	.dsb LBLEN
 
 	ldx file
 	sec
-	jsr fgetc
+	jsr LGETC
 	bcs ret
 	sta numud
 
 	ldx file
 	sec
-	jsr fgetc
+	jsr LGETC
 	bcs ret
 	sta numud+1
 
@@ -593,7 +606,7 @@ okl
 	ldy #0
 l1	ldx file
 	sec
-	jsr fgetc
+	jsr LGETC
 	bcs ret
 	sta lbuf,y
 	iny
@@ -666,11 +679,11 @@ ud1	.word OSA2KERNEL, LIB6502
 getmain	.(
 	ldx file
 	sec
-	jsr fgetc
+	jsr LGETC
 	bcs err
 	sta numud
 	sec
-	jsr fgetc
+	jsr LGETC
 	bcs err
 	sta numud+1
 	ora numud
@@ -680,7 +693,7 @@ getmain	.(
 
 l2	ldy #0
 l0	sec
-	jsr fgetc
+	jsr LGETC
 	bcs err
 	cmp mtxt,y
 	bne nextl
@@ -688,16 +701,16 @@ l0	sec
 	cmp #0
 	bne l0
 	sec
-	jsr fgetc
+	jsr LGETC
 	bcs err
 	cmp #2		; check for text segment
 	bne err
 	sec
-	jsr fgetc
+	jsr LGETC
 	bcs err
 	tay
 	sec
-	jsr fgetc
+	jsr LGETC
 	bcs err
 	tax
 	tya
@@ -712,13 +725,13 @@ l0	sec
 	rts
 
 nextl	sec
-	jsr fgetc
+	jsr LGETC
 	bcs err
 	cmp #0
 	bne nextl
 	ldy #3
 l1	sec
-	jsr fgetc
+	jsr LGETC
 	bcs err
 	dey
 	bne l1
@@ -735,9 +748,122 @@ mtxt	.asc "main",0
 /**************************************************************************
  * Here come the support routines
  *
- * first is a simple and basic implementation of fgetb, just using fgetc
+ * fgetb reads a whole segment with Fread, which moves the data in
+ * blocks (GETB) where the kernel has it; otherwise it falls back to one
+ * fgetc per byte.
  */
 
+#ifdef GETB
+/*
+ * lgetc: as fgetc (x = file, waits for data; returns the byte in A, or
+ * C=1 and the error), but from a buffer refilled with one GETB, so the
+ * kernel is entered once per block instead of once per byte.  The loader
+ * runs under LSEM_LOAD, so one buffer serves.  Preserves X and Y.
+ */
+#define	LBUFLEN	32
+
+	.bss
+lbuf	.dsb LBUFLEN
+lpos	.byt 0
+llen	.byt 0
+lblk	.dsb 3
+lsx	.byt 0
+lsy	.byt 0
+fbs	.word 0, 0		/* fgetb: what is left for Fread */
+	.text
+
+lgetc	.(
+	sty lsy
+	ldy lpos
+	cpy llen
+	bcs refill
+	lda lbuf,y
+	iny
+	sty lpos
+	ldy lsy
+	clc
+	rts
+refill	stx lsx
+	jsr Flib2osa_r		; x = stream
+	bcs err
+retry	lda #<lbuf
+	sta lblk
+	lda #>lbuf
+	sta lblk+1
+	lda #LBUFLEN
+	sta lblk+2
+	lda #<lblk
+	ldy #>lblk
+	jsr GETB
+	bcc got
+	cmp #E_SEMPTY
+	bne err
+	jsr YIELD		; nothing yet: wait (preserves X)
+	jmp retry
+got	sta llen
+	lda #1
+	sta lpos
+	lda lbuf
+	ldx lsx
+	ldy lsy
+	clc
+	rts
+err	ldx lsx
+	ldy lsy
+	sec
+	rts
+	.)
+
+/*
+ * fgetb reads a whole segment: first any bytes lgetc has buffered, then
+ * the rest with Fread, which moves it in blocks (GETB).
+ */
+fgetb	.(			; x=file, a/y=addr of addr/len struct
+	.zero
+p	.word 0
+	.text
+	sta p
+	sty p+1
+	ldy #3
+cps	lda (p),y
+	sta fbs,y
+	dey
+	bpl cps
+	lda fbs
+	sta p
+	lda fbs+1
+	sta p+1
+cp	lda fbs+2		; done?
+	ora fbs+3
+	beq done
+	ldy lpos
+	cpy llen
+	bcs rest
+	lda lbuf,y		; a buffered byte
+	iny
+	sty lpos
+	ldy #0
+	sta (p),y
+	inc p
+	bne c1
+	inc p+1
+c1	lda fbs+2
+	bne c2
+	dec fbs+3
+c2	dec fbs+2
+	jmp cp
+rest	lda p			; the rest straight from the stream
+	sta fbs
+	lda p+1
+	sta fbs+1
+	lda #<fbs
+	ldy #>fbs
+	sec			; wait for data
+	jmp Fread
+done	clc
+	rts
+	.)
+#else
 fgetb	.(
 	.zero 
 p	.word 0
@@ -768,7 +894,7 @@ l	.word 0
 
 loop	ldx file
 	sec
-	jsr fgetc		; this is a simple implementation
+	jsr LGETC		; this is a simple implementation
 	bcs end
 	ldy #0
 	sta (p),y
@@ -788,6 +914,7 @@ ende	clc
 end
 	rts
 	.)
+#endif
 
 #ifdef DEBUG
 ehexout	.(
