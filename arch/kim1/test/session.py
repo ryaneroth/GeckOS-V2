@@ -68,10 +68,12 @@ print(f"[lsh loaded in {(cycles[0] - t0) / 1e6:.2f} s]")
 import os
 run_until(lambda: False, float(os.environ.get("SETTLE", "0")))
 for c in commands:
+    run_until(lambda: False, float(os.environ.get("GAP", "0.5")))
     start = len(text())
     type_line(c)
     t1 = cycles[0]
-    run_until(lambda: text()[start:].rstrip().endswith("#"), 60)
+    run_until(lambda: text()[start:].rstrip().endswith("#"), float(os.environ.get("TIMEOUT", "60")))
     print(f"--- {c}   [{(cycles[0] - t1) / 1e6:.2f} s]")
     print(text()[start:].replace("\r", "").strip().rstrip("#").rstrip())
+run_until(lambda: False, float(os.environ.get("GAP", "0.5")) + 2)  # let writes finish
 emu.save_sd_image(card)
