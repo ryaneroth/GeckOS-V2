@@ -55,9 +55,10 @@ clean:
 	rm -rf card
 
 # Programs for the SD card (copy card/* to the card's root directory).
-# lsh is built without its own echo: as with the KIM-1 monitor, the
-# terminal echoes what is typed.
-CARDAPPS=card/lsh card/ls card/rm card/mv card/cat card/more card/wc card/hexdump
+# lsh and lmon are built without their own echo: as with the KIM-1
+# monitor, the terminal echoes what is typed.
+CARDAPPS=card/lsh card/ls card/rm card/mv card/cat card/more card/wc card/hexdump \
+	card/ps card/kill card/lsmem card/lmon
 
 card: ${CARDAPPS}
 
@@ -65,6 +66,15 @@ card/lsh: ../../apps/lsh/lsh.a65
 	@mkdir -p card
 	cd ../../apps/lsh && xa -XCA65 -I../../include -R -LOSA2KERNEL -LLIB6502 \
 		-DLSH_NOECHO lsh.a65 -o ../../arch/kim1/card/lsh
+
+card/lmon: ../../apps/lmon/lmon.a65
+	@mkdir -p card
+	cd ../../apps/lmon && xa -I../../include -I../.. -R -LLIB6502 -LOSA2KERNEL \
+		-DMON_NOECHO lmon.a65 -o ../../arch/kim1/card/lmon
+
+card/%: ../../sysapps/%.a65
+	@mkdir -p card
+	cd ../../sysapps && xa -I../include -R -XCA65 -LLIB6502 -LOSA2KERNEL $*.a65 -o ../arch/kim1/card/$*
 
 card/%: ../../apps/file/%.a65
 	@mkdir -p card

@@ -55,8 +55,9 @@ card takes about five seconds; the `#` prompt appears when it is ready.
 times them, for testing.
 
 In `lsh`: `ls`, `cat FILE`, `more FILE`, `rm FILE`, `mv OLD NEW`, `wc`,
-`hexdump`, redirection (`echo hi > note.txt`), and the built-in commands
-(`help`, `uname`, `echo`, `cd`, `pwd`).  Wait for the prompt before typing
+`hexdump`, `ps` (tasks), `kill PID`, `lsmem` (memory use), `lmon` (the
+machine-code monitor), redirection (`echo hi > note.txt`), and the
+built-in commands (`help`, `uname`, `echo`, `cd`, `pwd`).  Wait for the prompt before typing
 the next command: keys typed while a program loads or prints, or while
 the card is still being written after a command, are lost.
 
@@ -112,5 +113,5 @@ the card is still being written after a command, are lost.
 
 * Loading programs takes a few seconds (`lsh` about five, `ls` about two),
   mostly reading the card over bit-banged SPI.
-* Without an SD card there is no shell (`lmon` is no longer in the ROM).
+* Without an SD card there is no shell (`lmon` is on the card, not in the ROM).
 * About 4 KB of the ROM is free.
