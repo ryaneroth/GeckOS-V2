@@ -353,9 +353,9 @@ localfscmd
           lda #0
           sta (f1),y		; drive given -> clear old path
 nodrive   inc f1		; inc f1 over drive byte
-          bne nd1
+          bne nd0
           inc f1+1
-          ldy #0
+nd0       ldy #0		; (always: Y is left over from getname)
                          ; Name untersuchen
 nd1       ldx #FS_CMD_NAME
           lda PCBUF,x
@@ -1400,14 +1400,32 @@ cmderr	lda #E_NOTIMP
 	pha
 	ldy #0
 a2	lda (zth),y
-	beq a3
+	beq a2e
 	iny
 	bne a2
-a3 	iny
-	inx
+a2e	sty f2			; the end of the first name
+a3 	iny			; the second name
 	lda (zth),y
-	sta PCBUF-1,x
-	bne a3
+	cmp #DIRSIGN		; relative to the current directory too
+	beq a5			; (as usedir does for the first)
+	ldy #PATH_NAME
+a4	lda (f1),y
+	beq a4e
+	sta PCBUF,x
+	inx
+	iny
+	bne a4
+a4e	lda #DIRSIGN
+	sta PCBUF,x
+	inx
+	ldy f2			; back to the second name
+	iny
+a5	lda (zth),y
+	sta PCBUF,x
+	inx
+	iny
+	cmp #0
+	bne a5
 	pla
 	tay
 no2nd

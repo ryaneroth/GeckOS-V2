@@ -1102,6 +1102,9 @@ nextw2	inc cnt
 	bne e1
 
 	; no internal command, fork it
+#ifdef LSH_ROOTCMD
+	jsr rootcmd
+#endif
 	lda #<buf
 	ldy #>buf
 	jsr forkto
@@ -1145,6 +1148,43 @@ found
 	rts
 &doit	jmp (cp)
 	.)
+
+#ifdef LSH_ROOTCMD
+/*
+ * LSH_ROOTCMD: a command name without "/" or ":" is a program in the root
+ * directory of the drive, wherever the current directory is (as a Unix
+ * PATH=/).  A program elsewhere is run by its path, e.g. "./prog".
+ */
+rootcmd	.(
+	ldx #0
+l	lda cmdline,x
+	beq root
+	cmp #"/"
+	beq done
+	cmp #":"
+	beq done
+	inx
+	bne l
+root	ldx #0			; find the end: two zeros
+e	lda cmdline,x
+	bne n
+	lda cmdline+1,x
+	beq end
+n	inx
+	cpx #BUFLEN-6
+	bcc e
+done	rts			; (too long: leave it)
+end	inx
+s	lda cmdline,x		; move it all up one for the "/"
+	sta cmdline+1,x
+	dex
+	cpx #$ff
+	bne s
+	lda #"/"
+	sta cmdline
+	rts
+	.)
+#endif
 
 dobg 	.(
 	; pull stuff from background buffer and execute background code
@@ -1274,7 +1314,6 @@ bgc_uname .(
 
 	; set environment value
 bic_set	.(
-	inx
 	txa
 	clc
 	adc #<buf+3
@@ -1478,7 +1517,6 @@ pipeinchar
 	.)
 
 bic_cd	.(
-	inx
 	txa
 	clc
 	adc #<buf+3
@@ -1491,7 +1529,6 @@ bic_cd	.(
 	.)
 
 bic_source .(
-	inx
 	txa
 	clc
 	adc #<buf+3
