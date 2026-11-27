@@ -260,6 +260,12 @@ beyond the shell's built-in commands; `sliprshd` leaves room to run
 programs.  `telnet a.b.c.d` (with `slipd` or `slipmind` running) is the
 client.
 
+The daemons print their start-up messages and errors only: upstream's
+per-packet traces are back behind `DEBUGTCP2` and `DEBUGLIBIP`, and the
+connection-state monitor behind `SLIPMON`.  A daemon still takes about a
+quarter of the CPU while it runs (it polls), so start it when you need the
+network and `kill` it after.
+
 `test/net.py CARD.img [daemon]` runs a daemon in the emulator against a
 model of the port (`kim1emu/kimnet.py`), with Python as the rest of the
 network: ping, a TCP echo and a telnet login.
@@ -329,6 +335,15 @@ network: ping, a TCP echo and a telnet login.
   first character of their argument, and `Fcmd` did not put the current
   directory in front of a relative second name for `FS_RENAME`; lib6502's
   `Exec` (as `tlogin` uses) gave the new program no command line.
+* Fixes to `kill` and child signals: the scheduler counted paused tasks in
+  a byte that wrapped round to 0 after 256 idle passes, then reset the
+  machine for "no task runnable"; lsh's `waitpid` paused before looking at
+  children its signal handler had already collected, so after `kill` of a
+  background job (two children ending at once) the shell never came back;
+  the kernel's pause now returns at once if a signal is pending; lib6502's
+  signal dispatcher lost X after a child handler and cleared a signal bit
+  at a random place on the stack; lsh prints "KILLED" for `kill`'s return
+  code `$FF` (otherwise read as E_NOTIMP).
 
 == Limitations
 

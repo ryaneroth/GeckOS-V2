@@ -34,6 +34,7 @@
 *   NO_FSTCP 	- if set, do not provide files from an fstcp internet server
 *   NO_LIBIP	- do not integrate with lib6502
 *   RSH_BIN	- integrate telnet server (code required by libip as well)
+*   SLIPMON	- print the queue and connection states when they change
 *  
 * 								     
 **********************************************************************/
@@ -497,7 +498,9 @@ no_fstcp
 #endif
 
 doloop
+#ifdef SLIPMON
 	jsr mon
+#endif
 	jsr loopin
 	jsr loopout
 	jsr tcploop
@@ -559,7 +562,9 @@ ppl	.word 0
 pdl	.word 0
 	.text
 
+#ifdef SLIPMON
 #include "mon.a65"
+#endif
 #include "icmp.a65"
 #include "tcp.a65"
 #include "udp.a65"

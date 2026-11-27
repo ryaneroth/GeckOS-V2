@@ -316,7 +316,7 @@ illtd	DBTCP("tdisc with illegal slot!^m^j")
 
 tcpok	/* here we have a valid TCP packet in (pd),0-pdl. */
 
-#if 1 /* def DEBUGTCP2  */
+#ifdef DEBUGTCP2
 DB("Receiving: ")
 ldy #TH_DOFFSET+1
 lda (pd),y:jsr EHexout:DB(" ack=")

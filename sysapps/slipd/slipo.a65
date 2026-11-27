@@ -64,7 +64,7 @@ adrok
 	jsr getblen
 	sta ol
 	sty ol+1
-#if 1 /*def DEBUGTCP2 */
+#ifdef DEBUGTCP2
 DB("Sending: ")
 lda oslot:jsr EHexout:lda #" ":jsr ECout
 ldy #TCP_OFFSET+TH_DOFFSET+1

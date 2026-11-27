@@ -1769,9 +1769,17 @@ print
 	lda #" "
 	jsr estdout
 	lda ctabr
-	jsr strerror
-	jsr etxtout
+	cmp #$ff		; the code kill gives the task it kills
+	bne errtxt		; (otherwise E_NOTIMP)
+	lda #<killed
+	ldy #>killed
+	bne text
+errtxt	jsr strerror
+text	jsr etxtout
 	jmp ecrlfout
+	.data
+killed	.asc "KILLED",0
+	.text
 	.)
 
 decnum	.(
@@ -1823,6 +1831,13 @@ loop
 	tya
 	jsr hexout
 #endif
+	; look at what the signal handlers collected before pausing: a
+	; child that ended while we were busy (printing the end of another,
+	; say) sends no further signal to wake us
+	lda cnum
+	bne gotone
+	lda gotcont
+	bne exit
 	lda #JC_PAUSEIFBG
 	jsr JOBCMD
 

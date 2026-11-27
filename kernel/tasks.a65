@@ -576,7 +576,9 @@ nosig	  ldx threadTab + TH_TASK,y
 	  ; note if we have tasks waiting for signals
 	  cmp #TTS_PAUSE
 	  bne nopause
-	  inc countPaused
+	  inc countPaused	; (counted on every lap while nothing runs:
+	  bne nopause		; keep it from wrapping round to 0, which
+	  dec countPaused	; would look like no task waiting at all)
 	  ; check if task is allowed to run
 nopause	  cmp #TTS_RUN
 	  bne next
@@ -764,7 +766,14 @@ susifbg
 suspend lda #TTS_SUSP
 	.byt $2c
 pause	lda #TTS_PAUSE
-	pha
+	cmp #TTS_PAUSE		; pausing with a signal already pending
+	bne nopend		; would wait for one that has been sent:
+	ldy actTask		; return at once instead
+	lda taskTab + TT_SIGPEND,y
+	and taskTab + TT_SIGMASK,y
+	bne ok
+	lda #TTS_PAUSE
+nopend	pha
 
 	; save registers X/Y
 	tya

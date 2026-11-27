@@ -178,6 +178,7 @@ dochild	sec		; search for dead children
 ;.byt 2
 	ldy #0		; high byte PID
 	jsr jmpzth
+	tsx		; (the handler need not keep X: doit wants the stack)
 	ldy #CHLDIDX
 	jmp doit	; no loop to dochild, as handler may call lib, which in turn uses zth
 
@@ -187,6 +188,7 @@ docont	clc		; search for suspended children
 	bcs l1a
 	ldy #0		; high byte PID
 	jsr jmpzth
+	tsx		; (the handler need not keep X: doit wants the stack)
 	ldy #CONTIDX
 	jmp doit	; no loop to dochild, as handler may call lib, which in turn uses zth
 	.)

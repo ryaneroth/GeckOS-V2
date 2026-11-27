@@ -84,7 +84,7 @@ setact
 	sty len
 	stx task
 
-#if 1
+#ifdef DEBUGLIBIP
 	pha
 	DB("got message: cmd=")
 	lda cmd:jsr EHexout
