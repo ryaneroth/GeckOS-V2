@@ -261,7 +261,17 @@ python3 disk.py get geckos.imd games/notes.txt
 ----
 
 (`disk.py` also has `rm`, `mkdir`, and `toraw`/`fromraw` for a plain
-sector image.)  Setting up the card, once:
+sector image.)
+
+The card needs the `kim-net` firmware
+(https://github.com/ryaneroth/kim-1-programmable-memory-card, branch
+`kim-net`), which also fixes a crash of the floppy emulation in the stock
+firmware: the web server's stack overran the controller's (on the Pico's
+other core), so the controller died at random, nearly always after a disk
+upload or mount, and the KIM-1 then failed to boot ("failed!" for
+`b:lsh`).
+
+Setting up the card, once:
 
 . Turn its floppy controller on, with both of its 8 KB blocks at `$C000`
   (registers `$DFE8-$DFEF`, the sector buffer at `$DC00-$DDFF`): copy
