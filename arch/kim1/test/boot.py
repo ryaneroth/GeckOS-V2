@@ -18,6 +18,7 @@ HERE = Path(__file__).resolve().parent
 WORKSPACE = HERE.parents[3]
 sys.path.insert(0, str(WORKSPACE))
 from kim1emu.kim1 import KIM1Emulator  # noqa: E402
+import storage  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--keys", default="")
@@ -38,9 +39,8 @@ io.serial_rx_baud = a.baud
 io.serial_xonxoff = True              # the terminal honours XON/XOFF
 io.set_timer_irq(a.timer_irq)
 io.riot_002.input_a &= 0xFE          # TTY (not keypad) mode
-emu.set_sd_interface("sdcard6502")
 if a.sd:
-    emu.load_sd_image(a.sd)
+    storage.attach(emu, a.sd)
 emu.reset()
 emu.load_binary(a.rom, 0xA000)
 out = []
@@ -85,7 +85,7 @@ if keys:
     type_text(keys, gap_ms=a.gap)
     run_ms(a.ms)
 if a.sd and a.save_sd:
-    emu.save_sd_image(a.sd)
+    storage.save(emu, a.sd)
 text = "".join(out).replace("\x00", "")
 print(text)
 print(f"\n[{cycles[0] / 1e6:.2f} s emulated, pc=${emu.cpu.pc:04X}, "

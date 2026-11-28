@@ -35,6 +35,15 @@
  *   $2100-$9FFF   allocatable program memory
  *   $A000-$DBFF   GeckOS ROM
  *   $DC00-$FBEF   SD block ROM (jump table at $DC00)
+ *
+ * Built with STORAGE=fdc (KIM_FDC), the storage block uses the memory
+ * card's floppy controller (sd/libfdc.s) instead of the SD card:
+ *   $1200-$13FF   unused
+ *   $DC00-$DDFF   sector buffer (the controller's DMA; RAM on the card)
+ *   $DE00-$DFE7   floppy driver ROM
+ *   $DFE8-$DFEF   the controller's registers (in its block, $C000-$DFFF)
+ *   $E000-$FBEF   FAT32 block ROM (jump table at $E000)
+ * and the rest as above.
  *   $FBF0-$FBFF   memory card network port (KIMNET), when there is one
  *   $FC00-$FFFF   the KIM-1 monitor ROM again (K7), for the vectors
  */
@@ -47,7 +56,11 @@
  * in KIMSD_ARGS; every call returns C=0, A=0 on success, or C=1 and A = a
  * KFAT_ERR_* code.  A file or directory handle is KFAT_FILESIZE bytes.
  */
+#ifdef KIM_FDC
+#define	KIMSD_BASE	$e000		/* (sd/kimfdc.cfg) */
+#else
 #define	KIMSD_BASE	$dc00		/* (sd/kimsd.cfg) */
+#endif
 #define	KIMSD_INIT	KIMSD_BASE+0		/* mount the card */
 #define	KIMSD_OPEN	KIMSD_BASE+3		/* handle, ptr1 path, mode */
 #define	KIMSD_READ	KIMSD_BASE+6		/* handle, ptr1 buffer, len -> len */

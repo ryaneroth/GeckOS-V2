@@ -11,6 +11,7 @@ HERE = Path(__file__).resolve().parent
 WORKSPACE = HERE.parents[3]
 sys.path.insert(0, str(WORKSPACE))
 from kim1emu.kim1 import KIM1Emulator  # noqa: E402
+import storage  # noqa: E402
 
 card, commands = sys.argv[1], sys.argv[2:]
 emu = KIM1Emulator(rom_002=(WORKSPACE / "kim1emu/6530-002.bin").read_bytes(),
@@ -21,10 +22,8 @@ io.serial_rx_baud = 9600
 io.serial_xonxoff = True              # the terminal honours XON/XOFF
 io.set_timer_irq("irq")
 io.riot_002.input_a &= 0xFE
-emu.set_sd_interface("sdcard6502")
 import os
-io.sd.card_type = os.environ.get("CARDTYPE", "sdhc")   # sdhc, sdsc, sdsc-v1
-emu.load_sd_image(card)
+storage.attach(emu, card, os.environ.get("CARDTYPE", "sdhc"))   # sdhc, sdsc, sdsc-v1
 emu.reset()
 emu.load_binary(HERE.parent / "rom.bin", 0xA000)
 cycles = [0]
@@ -107,4 +106,4 @@ for c in commands:
     print(f"--- {c}   [{(cycles[0] - t1) / 1e6:.2f} s]")
     print(text()[start:].replace("\r", "").strip().rstrip("#").rstrip())
 run_until(lambda: False, float(os.environ.get("GAP", "0.5")) + 2)  # let writes finish
-emu.save_sd_image(card)
+storage.save(emu, card)

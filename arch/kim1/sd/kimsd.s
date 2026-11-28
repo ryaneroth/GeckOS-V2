@@ -4,6 +4,11 @@
 ; GeckOS (assembled with xa) can call it through the jump table below.
 ; Wraps the sdcard6502 driver (vendor/sdcard6502: libsd.s, libfat32.s).
 ;
+; Assembled with -D FDC instead (sd/kimfdc.cfg: a block at $DC00-$FBEF with
+; the jump table at $E000), the FAT32 code works on a disk image of the
+; KIM-1 programmable memory card's floppy controller (libfdc.s) instead of
+; an SD card on the 6530's port A.
+;
 ; Arguments go in KIMSD_ARGS ($05F0, see ../kim1def.i65):
 ;   +0  handle   address of a FAT32_FILESIZE (30) byte file handle
 ;   +2  ptr1     path, or buffer
@@ -19,10 +24,15 @@
 ;   $0400-$05EF  the driver's variables
 ;   $05F0-$05FF  KIMSD_ARGS
 ;   $1200-$13FF  sector cache (fat32_workspace, page aligned)
+;                (FDC: $DC00-$DDFF, the controller's DMA buffer)
 
 .setcpu "6502"
 
+.ifdef FDC
+fat32_workspace = $DC00
+.else
 fat32_workspace = $1200
+.endif
 
 .segment "JUMPS"
         jmp     kimsd_init              ; $DC00 init card, mount FAT32
@@ -54,12 +64,14 @@ a_mode:         .res 1
 .segment "CODE"
 
 kimsd_init:
+.ifndef FDC
         ; Port A only.  The driver does not use port B, whose PB7 carries
         ; the $1700 6530's timer interrupt to IRQ (application connector
         ; A-15 jumpered to E-4): as an output it would cut off, or hold
         ; down, GeckOS's scheduler interrupt.
         lda     #PORTA_OUTPUTPINS
         sta     DDRA
+.endif
         jsr     sd_init
         lda     #FAT32_ERR_IO
         bcs     done
@@ -138,6 +150,11 @@ results:
         plp
         rts
 
+.ifndef FDC
 .include "vendor/sdcard6502/src/hwconfig.s"
 .include "vendor/sdcard6502/src/libsd.s"
+.endif
 .include "vendor/sdcard6502/src/libfat32.s"
+.ifdef FDC
+.include "arch/kim1/sd/libfdc.s"        ; (after libfat32.s: its long branches)
+.endif

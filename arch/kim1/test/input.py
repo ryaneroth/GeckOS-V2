@@ -21,6 +21,7 @@ HERE = Path(__file__).resolve().parent
 WORKSPACE = HERE.parents[3]
 sys.path.insert(0, str(WORKSPACE))
 from kim1emu.kim1 import KIM1Emulator  # noqa: E402
+import storage  # noqa: E402
 
 card = sys.argv[1]
 emu = KIM1Emulator(rom_002=(WORKSPACE / "kim1emu/6530-002.bin").read_bytes(),
@@ -30,8 +31,7 @@ io = emu.bus.io
 io.serial_rx_baud = 9600
 io.set_timer_irq("irq")
 io.riot_002.input_a &= 0xFE
-emu.set_sd_interface("sdcard6502")
-emu.load_sd_image(card)
+storage.attach(emu, card)
 emu.reset()
 emu.load_binary(HERE.parent / "rom.bin", 0xA000)
 cycles = [0]

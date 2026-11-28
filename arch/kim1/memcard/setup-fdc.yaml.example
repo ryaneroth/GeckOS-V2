@@ -1,0 +1,23 @@
+# Card setup for GeckOS with STORAGE=fdc: the floppy controller on, with
+# its system and user blocks at $C000 (registers $DFE8-$DFEF, the DMA
+# buffer at $DC00).  Copy to setup-fdc.yaml, fill in your Wi-Fi (and video
+# if you use it), then from arch/kim1:
+#
+#   ../../../kim-1-programmable-memory-card/tools/memcfg setup \
+#       -s memcard/setup-fdc.yaml -m memcard/geckos-fdc.yaml -o memcard.uf2
+#
+# and copy memcard.uf2 to the Pico in bootloader mode.  (setup-fdc.yaml
+# holds your Wi-Fi password: keep it out of git.)
+---
+wifi:
+ country: US
+ ssid: your-network
+ password: your-password
+video:                  # keep what you use now
+ system: ntsc
+ address: 0x2000
+fdc:
+ enabled: true
+ usrram: 0xc000
+ sysram: 0xc000
+ optswitch: false

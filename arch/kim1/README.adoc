@@ -19,7 +19,9 @@ from the card.
 * The scheduler timer is the `$1700` 6530's interval timer, whose interrupt
   comes out on PB7.  Jumper application connector pin A-15 (PB7) to expansion
   connector pin E-4 (IRQ): see <<timer-jumper>> below.
-* sdcard6502 SD interface on the `$1700` 6530's port A, with a FAT32 card.
+* sdcard6502 SD interface on the `$1700` 6530's port A, with a FAT32 card;
+  or, built with `STORAGE=fdc`, a disk image on the KIM-1 programmable
+  memory card's floppy controller instead (see <<floppy>>).
 
 [[timer-jumper]]
 === The timer jumper
@@ -153,9 +155,18 @@ make card                        # card/: copy to the SD card's root
 make card.img                    # card.img: a card image for the emulator
 ----
 
+`STORAGE` chooses drive `b:`: `make STORAGE=sd` (the default) for an SD
+card on the 6530's port A, `make STORAGE=fdc` for a disk image on the
+memory card's floppy controller (<<floppy>>), with `make STORAGE=fdc disk`
+for the disk (`geckos.imd`).  The ROM is rebuilt when `STORAGE` changes
+(`storage.stamp` remembers the last one); give the same `STORAGE` to
+`make memcard` and `make memcard.uf2`.
+
 `rom.bin` is the GeckOS part (code at `$A000`, linked with `xa` and
 `reloc65`) padded to `$DC00`, followed by the SD block (`sd/kimsd.s`, the
-sdcard6502 driver assembled with `ca65`, jump table at `$DC00`).  The image
+sdcard6502 driver assembled with `ca65`, jump table at `$DC00`).  With
+`STORAGE=fdc` the block is the same FAT32 code on the floppy controller
+(`sd/libfdc.s`; `sd/kimfdc.cfg`: jump table at `$E000`).  The image
 must end below `$FC00`: there the KIM-1 shows its monitor ROM again (as
 `$1C00`), for the 6502's vectors.  The build checks this.
 
@@ -177,7 +188,10 @@ Type `A000`, a space, wait for `A000 4C`, then `G`.  Loading `lsh` from the
 card takes about five seconds; the `#` prompt appears when it is ready.
 `test/boot.py` boots the same way and types a given command line, and
 `test/session.py CARD.img COMMAND...` runs commands one after another and
-times them, for testing.
+times them, for testing.  The test scripts take a disk (`geckos.imd`) in
+place of `card.img` for a ROM built with `STORAGE=fdc`; by hand, give the
+emulator `--fdc-image geckos/arch/kim1/geckos.imd` instead of the `--sd-*`
+options.
 
 In `lsh`: `ls [PATTERN]`, `cat FILE`, `more FILE`, `rm FILE`,
 `mv OLD NEW`, `mkdir DIR`, `rmdir DIR`, `wc`, `hexdump`, `ps` (tasks),
@@ -193,9 +207,9 @@ the current directory is; run a program elsewhere by its path
 (`./prog`).  `ls` takes a pattern with `*` and `?` (`ls *.txt`,
 `ls games/a*`), and ends with the free space on the card.  Names are 8.3.
 
-Wait for the prompt before typing the next command: keys typed while a
-program loads or prints, or while the card is still being written after
-a command, are lost.
+Set the terminal to XON/XOFF flow control: GeckOS then holds back keys
+typed while a program loads or prints, and takes them when it is ready.
+Without it, wait for the prompt before typing the next command.
 
 
 === On the KIM-1 programmable memory card
@@ -224,6 +238,51 @@ starts with.
 
 The card's K-1008 video emulation, if enabled, shows memory from the
 address set in its setup; with GeckOS that range is program RAM or ROM.
+
+[[floppy]]
+=== Floppy disk images (`STORAGE=fdc`)
+
+The card also emulates an MTU K-1013 floppy disk controller (a uPD765
+with DMA), with ImageDisk (`.imd`) disk images on its own SD card.  Built
+with `STORAGE=fdc`, GeckOS keeps drive `b:` on such a disk instead of an
+SD card on the 6530: the SD adapter is not needed, port A is free, and
+sectors move by DMA instead of bit-banged SPI.
+
+The disk is drive 0: 80 cylinders, 2 heads, 32 sectors of 512 bytes
+(2.5 MB), holding a FAT32 volume.  FAT32 that small is not standard, so
+other computers will not mount it; `disk.py` puts files on and off:
+
+----
+make STORAGE=fdc                 # rom.bin for the floppy
+make STORAGE=fdc disk            # geckos.imd: card/ on a new disk
+python3 disk.py ls geckos.imd
+python3 disk.py put geckos.imd ~/zork1.dat -d games
+python3 disk.py get geckos.imd games/notes.txt
+----
+
+(`disk.py` also has `rm`, `mkdir`, and `toraw`/`fromraw` for a plain
+sector image.)  Setting up the card, once:
+
+. Turn its floppy controller on, with both of its 8 KB blocks at `$C000`
+  (registers `$DFE8-$DFEF`, the sector buffer at `$DC00-$DDFF`): copy
+  `memcard/setup-fdc.yaml.example` to `memcard/setup-fdc.yaml`, fill in
+  your Wi-Fi, and flash
++
+----
+$MEMCFG setup -s memcard/setup-fdc.yaml -m memcard/geckos-fdc.yaml -o memcard.uf2
+----
++
+(Pico in bootloader mode).  `setup-fdc.yaml` holds your Wi-Fi password and
+is kept out of git.
+. Put `geckos.imd` on the card's SD card, mounted as drive 0:
+  `make STORAGE=fdc disk-upload IP=<card address>` does it over Wi-Fi, or
+  copy `geckos.imd` and `memcard/mount.cfg` to the SD card's root.
+
+After that, `make STORAGE=fdc memcard IP=...` and `make STORAGE=fdc
+memcard.uf2` load the ROM and map (`memcard/geckos-fdc.yaml`) as with the
+SD build.  Without a mounted disk (or with the controller off) the shell
+cannot start, as without an SD card.  The emulator models the controller
+as the card's firmware has it (`kim1emu/k1013.py`).
 
 [[network]]
 == Network
@@ -288,7 +347,10 @@ network: ping, a TCP echo and a telnet login.
 | `$2000-$20FF` | `fssd` stream buffers
 | `$2100-$9FFF` | program memory (lib6502)
 | `$A000-$DBFF` | GeckOS ROM
-| `$DC00-$FBEF` | SD block ROM
+| `$DC00-$FBEF` | SD block ROM; with `STORAGE=fdc`: `$DC00-$DDFF` sector
+  buffer (the floppy controller's DMA, RAM), `$DE00-$DFE7` floppy driver,
+  `$DFE8-$DFEF` the controller's registers, `$E000-$FBEF` FAT32 block
+  (`$1200-$13FF` is then unused)
 | `$FBF0-$FBFF` | the memory card's network port (KIMNET), when there is one
 | `$FC00-$FFFF` | KIM-1 monitor ROM (as `$1C00`): the 6502 vectors
 |===

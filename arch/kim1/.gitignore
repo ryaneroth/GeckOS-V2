@@ -10,3 +10,9 @@ sd/kimsd.map
 card/
 card.img
 memcard.uf2
+memcard/setup-fdc.yaml
+geckos.imd
+storage.stamp
+sd/kimfdc.o
+sd/kimfdc.bin
+sd/kimfdc.map

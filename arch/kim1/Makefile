@@ -1,6 +1,14 @@
 
 # GeckOS for the KIM-1: a 24 KB ROM image for $A000.
 #
+# STORAGE picks what drive b: is:
+#   make STORAGE=sd    an SD card on the $1700 6530's port A (sdcard6502
+#                      adapter), as on any KIM-1 (the default)
+#   make STORAGE=fdc   a disk image on the KIM-1 programmable memory card's
+#                      floppy controller (K-1013 emulation): "make disk"
+#                      makes geckos.imd for it
+# Changing STORAGE rebuilds the ROM (storage.stamp keeps the last choice).
+#
 # The GeckOS part is assembled relocatable with xa, its text segment placed
 # at $A000 and data/bss/zeropage in RAM.  Only the text segment goes into
 # the ROM: the kernel and ROM programs do not rely on initialised data (the
@@ -12,6 +20,19 @@
 # card can put its network port (KIMNET).
 
 TRG=rom.bin
+
+STORAGE ?= sd
+ifeq (${STORAGE},fdc)
+STORAGEDEF=-DKIM_FDC
+SDBLOCK=sd/kimfdc.bin
+MEMCARDYAML=memcard/geckos-fdc.yaml
+else ifeq (${STORAGE},sd)
+STORAGEDEF=
+SDBLOCK=sd/kimsd.bin
+MEMCARDYAML=memcard/geckos.yaml
+else
+$(error STORAGE must be sd or fdc)
+endif
 
 XAINPUT=../../include,..,../..
 XA=XAINPUT=${XAINPUT} xa -k -XMASM
@@ -25,16 +46,23 @@ SDBASE=56320		# $DC00
 
 all: ${TRG}
 
-${TRG}: geckos.bin sd/kimsd.bin
+${TRG}: geckos.bin ${SDBLOCK}
 	@test $$(wc -c < geckos.bin) -le $$((${SDBASE} - ${ROMBASE})) || \
-		{ echo "GeckOS part overlaps the SD block at \$$DC00"; exit 1; }
-	python3 -c "import sys; g=open('geckos.bin','rb').read(); s=open('sd/kimsd.bin','rb').read(); \
+		{ echo "GeckOS part overlaps the storage block at \$$DC00"; exit 1; }
+	python3 -c "import sys; g=open('geckos.bin','rb').read(); s=open('${SDBLOCK}','rb').read(); \
 		open('${TRG}','wb').write(g + b'\xff' * (${SDBASE} - ${ROMBASE} - len(g)) + s)"
-	@echo "ROM image: $$(wc -c < ${TRG}) bytes of 23536, up to \$$FBEF (GeckOS $$(wc -c < geckos.bin), SD $$(wc -c < sd/kimsd.bin))"
+	@echo "ROM image (STORAGE=${STORAGE}): $$(wc -c < ${TRG}) bytes of 23536, up to \$$FBEF (GeckOS $$(wc -c < geckos.bin), storage block $$(wc -c < ${SDBLOCK}))"
+
+# the STORAGE the ROM was last built for
+storage.stamp: FORCE
+	@echo ${STORAGE} | cmp -s - $@ || echo ${STORAGE} > $@
+FORCE:
+.PHONY: FORCE
 
 geckos.bin: rom.a65 kim1def.i65 config.i65 fssd.a65 kernel/*.a65 devices/*.a65 \
-		../../kernel/*.a65 ../../lib6502/*.a65 ../../apps/lmon/*.a65 ../../sysapps/fs/*.a65
-	${XA} -I../../include -I../.. -R rom.a65 -o rom.o65 -l rom.lab
+		../../kernel/*.a65 ../../lib6502/*.a65 ../../apps/lmon/*.a65 ../../sysapps/fs/*.a65 \
+		storage.stamp
+	${XA} -I../../include -I../.. ${STORAGEDEF} -R rom.a65 -o rom.o65 -l rom.lab
 	${FILE} rom.o65
 	# data segment at DATABASE, bss right after it
 	DLEN=$$(${FILE} rom.o65 | sed -n 's/.*data segment.*\[\$$\([0-9a-f]*\) bytes\].*/\1/p'); \
@@ -52,9 +80,15 @@ sd/kimsd.bin: sd/kimsd.s sd/kimsd.cfg ../../vendor/sdcard6502/src/*.s
 	cd ../.. && ca65 -I . -o arch/kim1/sd/kimsd.o arch/kim1/sd/kimsd.s
 	ld65 -C sd/kimsd.cfg -m sd/kimsd.map -o $@ sd/kimsd.o
 
+# the same FAT32 code on the memory card's floppy controller (sd/libfdc.s)
+sd/kimfdc.bin: sd/kimsd.s sd/libfdc.s sd/kimfdc.cfg ../../vendor/sdcard6502/src/libfat32.s
+	cd ../.. && ca65 -I . -D FDC -o arch/kim1/sd/kimfdc.o arch/kim1/sd/kimsd.s
+	ld65 -C sd/kimfdc.cfg -m sd/kimfdc.map -o $@ sd/kimfdc.o
+
 clean:
 	rm -f ${TRG} geckos.bin rom.lab rom.o65 rom-reloc.o65 data.bin \
-		sd/kimsd.o sd/kimsd.bin sd/kimsd.map card.img memcard.uf2
+		sd/kimsd.o sd/kimsd.bin sd/kimsd.map sd/kimfdc.o sd/kimfdc.bin sd/kimfdc.map \
+		storage.stamp card.img geckos.imd memcard.uf2
 	rm -rf card
 
 # Programs for the SD card (copy card/* to the card's root directory).
@@ -128,19 +162,42 @@ card/%: ../../apps/filter/%.a65
 card.img: card
 	python3 test/make_card.py $@ card/*
 
+# A floppy disk image (ImageDisk) with the programs, for STORAGE=fdc: copy
+# it to the memory card's SD card and mount it as drive 0 (memcard/mount.cfg).
+# disk.py also lists, extracts and adds files.
+disk: geckos.imd
+geckos.imd: card disk.py
+	python3 disk.py create $@ card/*
+.PHONY: disk
+
 .PHONY: card
 
-# The KIM-1 programmable memory card (memcard/geckos.yaml): "make memcard
-# IP=<card address>" loads GeckOS and the memory map into the card over
-# Wi-Fi; "make memcard.uf2" makes a file to flash into the Pico so the card
-# starts with them.  MEMCFG is the card's memcfg tool.
+# The KIM-1 programmable memory card (memcard/geckos.yaml, or
+# memcard/geckos-fdc.yaml for STORAGE=fdc): "make memcard IP=<card
+# address>" loads GeckOS and the memory map into the card over Wi-Fi;
+# "make memcard.uf2" makes a file to flash into the Pico so the card starts
+# with them.  MEMCFG is the card's memcfg tool.  STORAGE=fdc also needs the
+# floppy controller on in the card's setup (memcard/setup-fdc.yaml).
 MEMCFG ?= ../../../kim-1-programmable-memory-card/tools/memcfg
 
-memcard: memcard/geckos.yaml ${TRG}
+memcard: ${MEMCARDYAML} ${TRG}
 	@test -n "${IP}" || { echo "usage: make memcard IP=<card address>"; exit 1; }
-	${MEMCFG} config ${IP} -i memcard/geckos.yaml
+	${MEMCFG} config ${IP} -i ${MEMCARDYAML}
 
-memcard.uf2: memcard/geckos.yaml ${TRG}
-	${MEMCFG} setup -m memcard/geckos.yaml -o $@
+memcard.uf2: ${MEMCARDYAML} ${TRG} storage.stamp
+	${MEMCFG} setup -m ${MEMCARDYAML} -o $@
+
+# Put geckos.imd on the card's SD card over Wi-Fi and mount it as drive 0
+# (and keep that mount over restarts).  Needs the floppy controller on in
+# the card's setup.  Not while GeckOS is using the disk: stop it first
+# (reset), and afterwards reset and A000 G again.
+disk-upload: geckos.imd
+	@test -n "${IP}" || { echo "usage: make disk-upload IP=<card address>"; exit 1; }
+	-${MEMCFG} mount ${IP} -d 0 -u
+	${MEMCFG} file ${IP} -s geckos.imd -f
+	${MEMCFG} mount ${IP} -d 0 -f geckos.imd
+	${MEMCFG} mount ${IP} -s
+
+.PHONY: disk-upload
 
 .PHONY: memcard

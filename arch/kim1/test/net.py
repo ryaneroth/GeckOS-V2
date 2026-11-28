@@ -17,6 +17,7 @@ HERE = Path(__file__).resolve().parent
 WORKSPACE = HERE.parents[3]
 sys.path.insert(0, str(WORKSPACE))
 from kim1emu.kim1 import KIM1Emulator  # noqa: E402
+import storage  # noqa: E402
 from kim1emu.kimnet import KimNet  # noqa: E402
 
 KIM = bytes(int(x) for x in os.environ.get("KIM_IP", "192.168.0.134").split("."))
@@ -32,8 +33,7 @@ io.serial_rx_baud = 9600
 io.serial_xonxoff = True              # the terminal honours XON/XOFF
 io.set_timer_irq("irq")
 io.riot_002.input_a &= 0xFE
-emu.set_sd_interface("sdcard6502")
-emu.load_sd_image(card)
+storage.attach(emu, card)
 net = KimNet()
 emu.bus.devices.append(net)
 emu.reset()
