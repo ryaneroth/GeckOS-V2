@@ -34,7 +34,7 @@
  *   $2000-$20FF   fssd stream buffers (KIM_FSSDBUF)
  *   $2100-$9FFF   allocatable program memory
  *   $A000-$DBFF   GeckOS ROM
- *   $DC00-$FBEF   SD block ROM (jump table at $DC00)
+ *   $DC00-$FBDF   SD block ROM (jump table at $DC00)
  *
  * Built with STORAGE=fdc (KIM_FDC), the storage block uses the memory
  * card's floppy controller (sd/libfdc.s) instead of the SD card:
@@ -42,8 +42,9 @@
  *   $DC00-$DDFF   sector buffer (the controller's DMA; RAM on the card)
  *   $DE00-$DFE7   floppy driver ROM
  *   $DFE8-$DFEF   the controller's registers (in its block, $C000-$DFFF)
- *   $E000-$FBEF   FAT32 block ROM (jump table at $E000)
+ *   $E000-$FBDF   FAT32 block ROM (jump table at $E000)
  * and the rest as above.
+ *   $FBE0-$FBEF   DS12887 real-time clock (the RTC card), when there is one
  *   $FBF0-$FBFF   memory card network port (KIMNET), when there is one
  *   $FC00-$FFFF   the KIM-1 monitor ROM again (K7), for the vectors
  */
@@ -101,6 +102,14 @@
  * kim-net firmware), a 16-byte block at $FBF0 when the memory map turns it
  * on (memcard/geckos.yaml).  devices/ser_kimnet.a65 is the driver.
  */
+/*
+ * The RTC card: a DS12887 real-time clock on an MTU slot.
+ * Write the register number ($00-$7F) to KIM_RTCADDR, then read or write
+ * it at KIM_RTCDATA.
+ */
+#define	KIM_RTCADDR	$fbe0
+#define	KIM_RTCDATA	$fbe1
+
 #define	KIM_NET		$fbf0
 #define	KN_STATUS	0		/* KN_ST_* */
 #define	KN_RX		1		/* received byte, while KN_ST_RXREADY */

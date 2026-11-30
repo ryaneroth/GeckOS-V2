@@ -16,8 +16,9 @@
 # block (sd/kimsd.s, the sdcard6502 driver) is assembled with ca65 for
 # $DC00 and appended, so the image is GeckOS padded to $DC00 + SD block.
 # All of it must end below $FC00: on a KIM-1, $FC00-$FFFF is the monitor
-# ROM again (K7), for the 6502 vectors; and below $FBF0, where the memory
-# card can put its network port (KIMNET).
+# ROM again (K7), for the 6502 vectors; below $FBF0, where the memory
+# card can put its network port (KIMNET); and below $FBE0, where the RTC
+# card's clock is.
 
 TRG=rom.bin
 
@@ -51,13 +52,17 @@ ${TRG}: geckos.bin ${SDBLOCK}
 		{ echo "GeckOS part overlaps the storage block at \$$DC00"; exit 1; }
 	python3 -c "import sys; g=open('geckos.bin','rb').read(); s=open('${SDBLOCK}','rb').read(); \
 		open('${TRG}','wb').write(g + b'\xff' * (${SDBASE} - ${ROMBASE} - len(g)) + s)"
-	@echo "ROM image (STORAGE=${STORAGE}): $$(wc -c < ${TRG}) bytes of 23536, up to \$$FBEF (GeckOS $$(wc -c < geckos.bin), storage block $$(wc -c < ${SDBLOCK}))"
+	@echo "ROM image (STORAGE=${STORAGE}): $$(wc -c < ${TRG}) bytes of 23520, up to \$$FBDF (GeckOS $$(wc -c < geckos.bin), storage block $$(wc -c < ${SDBLOCK}))"
 
-# the STORAGE the ROM was last built for
-storage.stamp: FORCE
-	@echo ${STORAGE} | cmp -s - $@ || echo ${STORAGE} > $@
-FORCE:
-.PHONY: FORCE
+# storage.stamp: the STORAGE the ROM was last built for.  A change is
+# handled here, while make reads this file, before it looks at any
+# targets: it removes the old images, so they are rebuilt (make's
+# one-second timestamps would miss a switch within the same second).
+ifneq ($(shell cat storage.stamp 2>/dev/null),${STORAGE})
+$(shell echo ${STORAGE} > storage.stamp; rm -f geckos.bin ${TRG})
+endif
+storage.stamp:
+	echo ${STORAGE} > $@
 
 geckos.bin: rom.a65 kim1def.i65 config.i65 fssd.a65 kernel/*.a65 devices/*.a65 \
 		../../kernel/*.a65 ../../lib6502/*.a65 ../../apps/lmon/*.a65 ../../sysapps/fs/*.a65 \

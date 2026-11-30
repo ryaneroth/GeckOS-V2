@@ -4,7 +4,7 @@
 ; GeckOS (assembled with xa) can call it through the jump table below.
 ; Wraps the sdcard6502 driver (vendor/sdcard6502: libsd.s, libfat32.s).
 ;
-; Assembled with -D FDC instead (sd/kimfdc.cfg: a block at $DC00-$FBEF with
+; Assembled with -D FDC instead (sd/kimfdc.cfg: a block at $DC00-$FBDF with
 ; the jump table at $E000), the FAT32 code works on a disk image of the
 ; KIM-1 programmable memory card's floppy controller (libfdc.s) instead of
 ; an SD card on the 6530's port A.

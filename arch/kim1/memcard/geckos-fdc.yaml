@@ -55,6 +55,14 @@ enabled: true
 type: ram
 data: '\x80\x00\x00\x00\x00\x00\x80\x00'
 ---
+# DS12887 real-time clock on an MTU slot (the RTC card): its
+# two registers at $FBE0 (register number) and $FBE1 (data), mirrored to
+# $FBEF.  Off here so the card leaves the bus to the clock.  Harmless
+# without a clock: reads there float.
+start: 0xfbe0
+end: 0xfbef
+enabled: false
+---
 # KIMNET network port (the card's kim-net firmware; harmless without it):
 # STATUS, RX, TX, unused, the KIM-1's IP address (0.0.0.0: the card learns
 # it from the first packet the KIM-1 sends; set it so the KIM-1 can be
