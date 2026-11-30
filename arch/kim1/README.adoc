@@ -134,9 +134,6 @@ second, press RS and examine `0010`: with the jumper fitted it is no longer
 | `0227` | `40` | `RTI` |
 |===
 
-In the emulator, `--timer-irq irq` models the jumper (and `--timer-irq none`,
-the default, a stock board).
-
 On a backplane that buffers the bus, such as the
 https://github.com/eduardocasino/kim-1-mtu-motherboard[KIM-1 MTU
 motherboard], IRQ on its slot connectors (pin 4) is the buffered bus IRQ,
@@ -152,8 +149,10 @@ git submodule update --init      # vendor/sdcard6502
 cd arch/kim1
 make                             # rom.bin: flash at $A000
 make card                        # card/: copy to the SD card's root
-make card.img                    # card.img: a card image for the emulator
 ----
+
+Or from the top of the repository: `make kim1` builds `rom.bin` and
+`card/` (with `STORAGE=fdc`, `rom.bin` and the disk, `geckos.imd`).
 
 `STORAGE` chooses drive `b:`: `make STORAGE=sd` (the default) for an SD
 card on the 6530's port A, `make STORAGE=fdc` for a disk image on the
@@ -167,31 +166,17 @@ for the disk (`geckos.imd`).  The ROM is rebuilt when `STORAGE` changes
 sdcard6502 driver assembled with `ca65`, jump table at `$DC00`).  With
 `STORAGE=fdc` the block is the same FAT32 code on the floppy controller
 (`sd/libfdc.s`; `sd/kimfdc.cfg`: jump table at `$E000`).  The image
-must end below `$FC00`: there the KIM-1 shows its monitor ROM again (as
-`$1C00`), for the 6502's vectors.  The build checks this.
+must end below `$FBE0`: `$FBE0-$FBEF` is the RTC card's clock,
+`$FBF0-$FBFF` the memory card's network port, and from `$FC00` the KIM-1
+shows its monitor ROM again (as `$1C00`), for the 6502's vectors.  The
+build checks this.
 
 == Running
 
 On the KIM-1: flash `rom.bin` at `$A000`, put the files from `card/` on the
 SD card, reset, press Return so the monitor can measure the baud rate (9600
-works), then type `A000` and `G`.
-
-In the emulator (from the workspace root):
-
-----
-python3 -m kim1emu.cli --map-bin geckos/arch/kim1/rom.bin@0xA000 \
-  --sd-image geckos/arch/kim1/card.img --save-sd-image geckos/arch/kim1/card.img \
-  --sd-hw sdcard6502 --serial --serial-rx-baud 9600 --timer-irq irq
-----
-
-Type `A000`, a space, wait for `A000 4C`, then `G`.  Loading `lsh` from the
-card takes about five seconds; the `#` prompt appears when it is ready.
-`test/boot.py` boots the same way and types a given command line, and
-`test/session.py CARD.img COMMAND...` runs commands one after another and
-times them, for testing.  The test scripts take a disk (`geckos.imd`) in
-place of `card.img` for a ROM built with `STORAGE=fdc`; by hand, give the
-emulator `--fdc-image geckos/arch/kim1/geckos.imd` instead of the `--sd-*`
-options.
+works), then type `A000`, a space, and `G`.  Loading `lsh` from the card
+takes a few seconds; the `#` prompt appears when it is ready.
 
 In `lsh`: `ls [PATTERN]`, `cat FILE`, `more FILE`, `rm FILE`,
 `mv OLD NEW`, `mkdir DIR`, `rmdir DIR`, `wc`, `hexdump`, `ps` (tasks),
@@ -291,8 +276,7 @@ is kept out of git.
 After that, `make STORAGE=fdc memcard IP=...` and `make STORAGE=fdc
 memcard.uf2` load the ROM and map (`memcard/geckos-fdc.yaml`) as with the
 SD build.  Without a mounted disk (or with the controller off) the shell
-cannot start, as without an SD card.  The emulator models the controller
-as the card's firmware has it (`kim1emu/k1013.py`).
+cannot start, as without an SD card.
 
 [[network]]
 == Network
@@ -335,10 +319,6 @@ connection-state monitor behind `SLIPMON`.  A daemon still takes about a
 quarter of the CPU while it runs (it polls), so start it when you need the
 network and `kill` it after.
 
-`test/net.py CARD.img [daemon]` runs a daemon in the emulator against a
-model of the port (`kim1emu/kimnet.py`), with Python as the rest of the
-network: ping, a TCP echo and a telnet login.
-
 == Memory map
 
 |===
@@ -357,10 +337,11 @@ network: ping, a TCP echo and a telnet login.
 | `$2000-$20FF` | `fssd` stream buffers
 | `$2100-$9FFF` | program memory (lib6502)
 | `$A000-$DBFF` | GeckOS ROM
-| `$DC00-$FBEF` | SD block ROM; with `STORAGE=fdc`: `$DC00-$DDFF` sector
+| `$DC00-$FBDF` | SD block ROM; with `STORAGE=fdc`: `$DC00-$DDFF` sector
   buffer (the floppy controller's DMA, RAM), `$DE00-$DFE7` floppy driver,
-  `$DFE8-$DFEF` the controller's registers, `$E000-$FBEF` FAT32 block
+  `$DFE8-$DFEF` the controller's registers, `$E000-$FBDF` FAT32 block
   (`$1200-$13FF` is then unused)
+| `$FBE0-$FBEF` | DS12887 real-time clock (the RTC card), when there is one
 | `$FBF0-$FBFF` | the memory card's network port (KIMNET), when there is one
 | `$FC00-$FFFF` | KIM-1 monitor ROM (as `$1C00`): the 6502 vectors
 |===
@@ -379,7 +360,7 @@ network: ping, a TCP echo and a telnet login.
   holds typed characters until they can be read, then sends them back to
   back; the driver reads such a burst without a gap, returning inside each
   stop bit (the monitor's `GETCH` returns half a bit into the next start
-  bit).  `test/input.py` checks type-ahead, typing at the prompt and pastes.
+  bit).
 * `fssd.a65`: the SD file server.  Directories, 8.3 names (matched without
   regard to case, listed in lower case), up to four files or listings open
   at once.  It handles `FS_OPEN_RD`, `FS_OPEN_WR`, `FS_OPEN_OW`,

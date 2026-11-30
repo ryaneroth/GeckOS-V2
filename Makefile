@@ -77,6 +77,29 @@ runpet32k: pet32k
 
 ##########
 
+# KIM-1: rom.bin for $A000 and the programs, in arch/kim1 (see its
+# README.adoc).  STORAGE=sd (the default) or STORAGE=fdc picks drive b:,
+# as there: kim1 makes card/ for the SD card, or the disk (geckos.imd).
+# runkim1 starts the kim1emu emulator, checked out next to this repository
+# (KIM1EMU), on them: type A000, a space, then G.
+
+KIM1STORAGE=$(or ${STORAGE},sd)
+KIM1EMU?=$(CURDIR)/../kim1emu
+KIM1=$(CURDIR)/arch/kim1
+
+kim1:
+	(cd arch/kim1; ${MAKE} STORAGE=${KIM1STORAGE} all $(if $(filter fdc,${KIM1STORAGE}),disk,card))
+
+runkim1: kim1
+	$(if $(filter fdc,${KIM1STORAGE}),,(cd arch/kim1; ${MAKE} STORAGE=${KIM1STORAGE} card.img))
+	(cd ${KIM1EMU}/..; python3 -m kim1emu.cli --map-bin ${KIM1}/rom.bin@0xA000 \
+	  $(if $(filter fdc,${KIM1STORAGE}),--fdc-image ${KIM1}/geckos.imd,--sd-image ${KIM1}/card.img --save-sd-image ${KIM1}/card.img --sd-hw sdcard6502) \
+	  --serial --serial-rx-baud 9600 --timer-irq irq)
+
+.PHONY: kim1 runkim1
+
+##########
+
 csa65: clean
 	(cd arch/csa65; make; cd boot; make)
 	ln -sf arch/csa65/boot/geckoscsa.d80
